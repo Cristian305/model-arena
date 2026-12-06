@@ -12,6 +12,8 @@ npm test && npm run typecheck
 
 Pull requests should keep both of those passing and add a test for new behaviour.
 
+`main` is protected: changes go in through a pull request, the tests must pass, and the maintainer reviews and approves every pull request before it's merged. Force-pushes to `main` aren't allowed.
+
 ## Adding a provider
 
 **If it speaks the OpenAI Chat Completions API** (most do), no code is needed: add an entry to `arena.config.json` with `"type": "openai"`, its `baseURL` and `apiKeyEnv`. If you add it to the shipped config, add its key to `.env.example` too.
