@@ -1,14 +1,13 @@
 {
   "name": "model-arena",
   "version": "1.0.0",
-  "private": true,
-  "description": "Send one prompt to several Claude models at once and compare answers, speed and cost, with a blind AI judge.",
+  "description": "Send one prompt to models from many providers (Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter, Ollama and more) and compare answers, speed and cost side by side, with a blind AI judge.",
   "type": "module",
   "scripts": {
-    "start": "node src/server.ts",
+    "start": "node --env-file-if-exists=.env src/server.ts",
     "demo": "MOCK=1 node src/server.ts",
     "typecheck": "tsc",
-    "test": "node --test src/*.test.ts"
+    "test": "node --test \"src/**/*.test.ts\""
   },
   "engines": {
     "node": ">=23.6"
@@ -20,5 +19,18 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
-  }
+  },
+  "license": "MIT",
+  "keywords": [
+    "llm",
+    "arena",
+    "benchmark",
+    "openai",
+    "anthropic",
+    "claude",
+    "gemini",
+    "ollama",
+    "openrouter",
+    "comparison"
+  ]
 }

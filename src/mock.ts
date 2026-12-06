@@ -1,51 +1,44 @@
-import type { ArenaEvent, Contestant } from './arena.ts';
-import { costUSD } from './models.ts';
+import type { Provider } from './providers/types.ts';
 
 /*
-  Demo mode (MOCK=1): streams placeholder answers with realistic timing so the UI can be tried
-  and tested without credentials or spend. Nothing here pretends to be a real model output:
-  every answer is labelled as a demo.
+  Demo mode (MOCK=1): a fake provider that streams placeholder answers with made-up timing, so the
+  UI and the arena logic can be tried without API keys or spend. Every answer says it is a demo.
 */
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => (clearTimeout(t), resolve()), { once: true });
+  });
 
-const SPEED: Record<string, { ttft: number; tps: number }> = {
-  'claude-haiku-5-5': { ttft: 350, tps: 220 },
-  'claude-sonnet-5-5': { ttft: 900, tps: 120 },
-  'claude-opus-5-5': { ttft: 1600, tps: 80 },
-  'claude-fable-5-2': { ttft: 2600, tps: 60 },
-};
-
-export async function mockRound(prompt: string, contestants: Contestant[], judge: boolean, emit: (e: ArenaEvent) => void) {
-  await Promise.all(
-    contestants.map(async (c, slot) => {
-      emit({ type: 'start', slot, model: c.model, effort: c.effort });
-      const s = SPEED[c.model] ?? { ttft: 800, tps: 100 };
-      const started = Date.now();
-      await sleep(s.ttft);
-      const words = `Demo answer from ${c.model} at ${c.effort} effort. In demo mode no API call is made, so this text only shows how answers stream in side by side. Run without MOCK=1 to send "${prompt.slice(0, 60)}" to the real model.`.split(' ');
-      for (const w of words) {
-        emit({ type: 'delta', slot, text: w + ' ' });
-        await sleep(1000 / (s.tps / 4));
-      }
-      const usage = { input_tokens: Math.ceil(prompt.length / 4), output_tokens: words.length * 2 };
-      emit({ type: 'done', slot, ttftMs: s.ttft, totalMs: Date.now() - started, inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, costUSD: costUSD(c.model, usage), stopReason: 'end_turn' });
-    }),
-  );
-  if (judge && contestants.length > 1) {
-    emit({ type: 'judging' });
-    await sleep(800);
-    const labels = Object.fromEntries(contestants.map((c, i) => [String.fromCharCode(65 + i), `${c.model}:${c.effort}`]));
-    emit({
-      type: 'verdict',
-      costUSD: 0,
-      verdict: {
-        labels,
-        winner: 'A',
-        summary: 'Demo verdict: in demo mode the judge is not called.',
-        scores: contestants.map((_, i) => ({ label: String.fromCharCode(65 + i), score: 7 - i, reason: 'Demo score.' })),
-      },
-    });
-  }
-  emit({ type: 'end' });
+/** Stable pseudo-random speed per model name, so the same model always "feels" the same. */
+function speed(model: string) {
+  let h = 0;
+  for (const ch of model) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return { ttft: 300 + (h % 2000), tps: 50 + (h % 180) };
 }
+
+export const mockProvider: Provider = {
+  async stream(req, onText) {
+    const s = speed(req.model);
+    await sleep(s.ttft, req.signal);
+    const words = `Demo answer from ${req.model}${req.effort ? ` at ${req.effort} effort` : ''}. In demo mode no API call is made, so this text only shows how answers stream in side by side. Run without MOCK=1 to send "${req.prompt.slice(0, 60)}" to the real model.`.split(' ');
+    for (const w of words) {
+      if (req.signal?.aborted) break;
+      onText(w + ' ');
+      await sleep(1000 / (s.tps / 4), req.signal);
+    }
+    return { usage: { input: Math.ceil(req.prompt.length / 4), output: words.length * 2 }, stopReason: 'end_turn' };
+  },
+
+  async judge(req) {
+    await sleep(800, req.signal);
+    const labels = [...req.prompt.matchAll(/<answer label="([A-Z])">/g)].map((m) => m[1]);
+    const value = {
+      winner: labels[0],
+      summary: 'Demo verdict: in demo mode the judge is not called.',
+      scores: labels.map((label, i) => ({ label, score: 7 - i, reason: 'Demo score.' })),
+    };
+    return { value: req.schema.parse(value), usage: null };
+  },
+};

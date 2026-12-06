@@ -1,0 +1,88 @@
+{
+  "$comment": "Providers the arena can use. API keys are never stored here: each provider names the environment variable that holds its key (put them in .env). A provider only appears in the UI once its key is set, or, for local servers, once they're running. 'discover' asks the provider which models exist; 'models' pins specific ones with prices (USD per million tokens) and effort levels.",
+  "judge": "anthropic/claude-opus-5-5",
+  "providers": [
+    {
+      "id": "anthropic",
+      "label": "Anthropic",
+      "type": "anthropic",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "models": [
+        { "model": "claude-opus-5-5", "label": "Claude Opus 5.5", "input": 4, "output": 20, "efforts": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium" },
+        { "model": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "input": 2, "output": 10, "efforts": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "high" },
+        { "model": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "input": 0.1, "output": 0.5, "efforts": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "medium", "longPrompt": { "over": 100000, "multiplier": 5 } },
+        { "model": "claude-fable-5-2", "label": "Claude Fable 5.2", "input": 8, "output": 40, "efforts": ["low", "medium", "high", "xhigh", "max"], "defaultEffort": "high" }
+      ]
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI",
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "discover": true,
+      "include": "^(gpt|o\\d|chatgpt)",
+      "exclude": "audio|realtime|tts|transcribe|image|search|embedding|instruct|codex|moderation"
+    },
+    {
+      "id": "google",
+      "label": "Google Gemini",
+      "baseURL": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "apiKeyEnv": "GEMINI_API_KEY",
+      "discover": true,
+      "include": "gemini",
+      "exclude": "embedding|image|tts|audio|live|vision"
+    },
+    {
+      "id": "xai",
+      "label": "xAI",
+      "baseURL": "https://api.x.ai/v1",
+      "apiKeyEnv": "XAI_API_KEY",
+      "discover": true,
+      "exclude": "image|vision"
+    },
+    {
+      "id": "mistral",
+      "label": "Mistral",
+      "baseURL": "https://api.mistral.ai/v1",
+      "apiKeyEnv": "MISTRAL_API_KEY",
+      "discover": true,
+      "exclude": "embed|ocr|moderation"
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "baseURL": "https://api.deepseek.com/v1",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "discover": true
+    },
+    {
+      "id": "groq",
+      "label": "Groq",
+      "baseURL": "https://api.groq.com/openai/v1",
+      "apiKeyEnv": "GROQ_API_KEY",
+      "discover": true,
+      "exclude": "whisper|tts|guard|playai"
+    },
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "baseURL": "https://openrouter.ai/api/v1",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "discover": true
+    },
+    {
+      "id": "ollama",
+      "label": "Ollama (local)",
+      "baseURL": "http://localhost:11434/v1",
+      "discover": true,
+      "defaultPrice": { "input": 0, "output": 0 }
+    },
+    {
+      "id": "lmstudio",
+      "label": "LM Studio (local)",
+      "baseURL": "http://localhost:1234/v1",
+      "discover": true,
+      "defaultPrice": { "input": 0, "output": 0 }
+    }
+  ]
+}

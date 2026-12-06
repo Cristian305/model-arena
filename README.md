@@ -1,32 +1,87 @@
 # Model Arena
 
-Send one prompt to several Claude models at once and compare them side by side: the answers stream in live, with time to first token, total time, tokens, speed and cost for each. A blind judge (Claude Opus 5.5) then scores the answers without knowing which model wrote which, and a leaderboard tracks wins across rounds.
+Send one prompt to up to four models at once, from any mix of providers, and compare them side by side. Answers stream in live with time to first token, total time, tokens, speed and cost. A blind judge (any model you pick) then scores the answers without knowing which model wrote which, and a leaderboard tracks wins across rounds.
 
-It also compares **effort levels**: run the same model at `low` and `high` effort and see whether the extra thinking is worth the time and money.
+Works with **Anthropic, OpenAI, Google Gemini, xAI, Mistral, DeepSeek, Groq, OpenRouter, Ollama, LM Studio**, and anything else that speaks the OpenAI Chat Completions API (vLLM, llama.cpp server, Together, Fireworks, LiteLLM…). You can also pit the same model against itself at different reasoning-effort levels.
 
-## Run it
+Open source under the MIT license. No accounts, no database, no telemetry: it runs on your machine with your own API keys.
+
+## Quick start
 
 Needs Node 23.6 or later (TypeScript runs directly, no build step).
 
 ```bash
+git clone <this repo> && cd model-arena
 npm install
-ant auth login        # or set ANTHROPIC_API_KEY
+npm run demo          # try the UI with no keys and no spend: http://localhost:5180
+```
+
+Then add keys for the providers you want:
+
+```bash
+cp .env.example .env  # fill in any keys you have; leave the rest blank
 npm start             # http://localhost:5180
 ```
 
-`npm run demo` starts it in demo mode: no API calls and no spend, with placeholder answers, so you can try the UI without signing in.
+The terminal lists each provider as ready, missing a key, or not running. Providers without a key are hidden. Local servers (Ollama, LM Studio) show up as soon as they're running: press **refresh** in the UI.
+
+## Adding providers and models
+
+Everything lives in [`arena.config.json`](arena.config.json). A provider looks like this:
+
+```jsonc
+{
+  "id": "groq",                                  // lowercase, used in model ids: "groq/<model>"
+  "label": "Groq",
+  "type": "openai",                              // "openai" (any compatible API, the default) or "anthropic"
+  "baseURL": "https://api.groq.com/openai/v1",
+  "apiKeyEnv": "GROQ_API_KEY",                   // the env variable holding the key; omit for local servers
+  "discover": true,                              // list models from the provider's /models endpoint
+  "exclude": "whisper|tts|guard",                // regexes that filter discovered models
+  "models": [                                    // optional: pin models with prices and effort levels
+    { "model": "some-model", "label": "Some Model", "input": 0.5, "output": 1.5, "efforts": ["low", "high"] }
+  ]
+}
+```
+
+- **Prices** are USD per million tokens. Leave them out if you don't know them: the arena shows the cost as unknown rather than guessing. OpenRouter publishes prices, so its discovered models are priced automatically. Local providers use `"defaultPrice": { "input": 0, "output": 0 }`.
+- **Efforts** are sent as `output_config.effort` to Anthropic and as `reasoning_effort` to OpenAI-compatible APIs. Only list them for models that accept them.
+- **`judge`** at the top of the file is the default judge, as `"provider/model"`. You can change it in the UI per round.
+- Point `ARENA_CONFIG` at another file to keep a personal config outside the repo.
 
 ## How it works
 
-- `src/arena.ts` streams every contestant in parallel with the Anthropic TypeScript SDK (`messages.stream`), timing the first answer token. When all are done, answers are shuffled under anonymous labels (A, B, C) and the judge returns a typed verdict through structured outputs (`messages.parse` with a Zod schema).
-- `src/server.ts` is a small `node:http` server on 127.0.0.1. It sends progress to the page as server-sent events and appends each round to `data/runs.jsonl` for the leaderboard. Your API credentials stay on the server; the browser never sees them.
-- `src/models.ts` has the model list and list prices, used to compute each answer's cost (cache reads and writes included).
+```
+src/
+  server.ts            node:http server: serves the page, streams rounds as server-sent events, appends results to data/runs.jsonl
+  arena.ts             runs contestants in parallel, times the first token, blinds the answers and asks the judge
+  config.ts            config schema (zod), pricing maths
+  providers/
+    types.ts           the Provider interface: stream(), judge(), listModels()
+    anthropic.ts       Anthropic SDK; the judge uses structured outputs
+    openai.ts          fetch + SSE for any OpenAI-compatible API; the judge's JSON is validated against the schema
+    index.ts           builds providers from config, checks keys, merges pinned and discovered models
+  mock.ts              demo provider used by `npm run demo`
+public/index.html      the whole UI, no framework
+```
 
-Refusals are shown as that model's result instead of falling back to a different model, so a comparison never mixes models without telling you.
+The judge sees the answers shuffled under anonymous labels (A, B, C…) and returns scores, reasons and a winner. Keep in mind that a model judging its own family's answers may favour them; using a judge from a provider that isn't competing gives fairer results.
 
-## Tests
+Refusals are shown as that model's result, never silently replaced by another model, so a comparison never mixes models without telling you.
+
+## Security
+
+There's no login. Anyone who can reach the server can spend your API credit, so it listens on `127.0.0.1` only. If you expose it (`HOST=0.0.0.0`), put it behind your own authentication. API keys stay on the server; the browser never sees them, and the browser can't choose which URLs the server calls.
+
+## Development
 
 ```bash
-npm test          # blind labelling and cost maths
+npm test             # unit tests, including the OpenAI-compatible adapter against a local fake server
 npm run typecheck
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a new kind of provider.
+
+## License
+
+[MIT](LICENSE)

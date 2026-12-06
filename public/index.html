@@ -50,22 +50,37 @@
   .board th { color:var(--dim); font-weight:500; }
   .bar { height:6px; border-radius:3px; background:var(--good); }
   .empty { color:var(--dim); font-size:14px; }
+  .slot select.model { max-width:260px; }
+  .x { background:none; color:var(--dim); padding:2px 6px; font-weight:400; }
+  .add { background:none; color:var(--accent); border:1px dashed var(--line); padding:6px 12px; font-weight:600; }
+  .providers { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .prov { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--dim); }
+  .prov.ready { color:var(--good); border-color:#1f4d3a; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  #judge { max-width:260px; }
+  main > * { min-width:0; }
+  .pick { flex-wrap:wrap; max-width:100%; }
+  select { max-width:100%; min-width:0; }
+  @media (max-width:600px) { header, main { padding-left:16px; padding-right:16px; } header { flex-wrap:wrap; } .actions { margin-left:0; } .slot select.model, #judge { max-width:100%; flex:1 1 180px; } }
 </style>
 </head>
 <body>
 <header>
   <h1>Model <span>Arena</span></h1>
-  <div class="tag">One prompt, several Claude models, a blind judge.</div>
+  <div class="tag">One prompt, models from any provider, a blind judge.</div>
   <div class="demo" id="demo">Demo mode: no API calls</div>
 </header>
 <main>
   <section class="composer">
     <textarea id="prompt" placeholder="Ask something hard. Every selected model answers at once.">Explain why the sky is blue to a 10-year-old, in under 100 words.</textarea>
     <div class="picks" id="picks"></div>
-    <div class="picks">
-      <label class="tag"><input type="checkbox" id="judge" checked /> Blind judge (Claude Opus 5.5 scores the answers without seeing which model wrote them)</label>
+    <div class="row">
+      <label class="tag" for="judge">Blind judge</label>
+      <select id="judge" aria-describedby="judgehelp"></select>
+      <span class="tag" id="judgehelp">scores the answers without seeing which model wrote them</span>
       <div class="actions"><span class="tag" id="total"></span><button id="go">Run round</button></div>
     </div>
+    <div class="providers" id="providers"></div>
   </section>
   <section class="verdict" id="verdict"></section>
   <section class="grid" id="grid"></section>
@@ -75,21 +90,81 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 let MODELS = [];
-const label = (key) => { const [id, effort] = key.split(':'); return `${(MODELS.find((m) => m.id === id) || { label: id }).label} · ${effort}`; };
+let MAX = 4;
+const byId = (id) => MODELS.find((m) => m.id === id);
+/** Contestant keys are "provider/model" or "provider/model#effort". */
+const splitKey = (key) => { const i = key.lastIndexOf('#'); return i < 0 ? [key, null] : [key.slice(0, i), key.slice(i + 1)]; };
+const modelName = (id) => { const m = byId(id); return m ? `${m.providerLabel} · ${m.label}` : id; };
+const label = (key) => { const [id, effort] = splitKey(key); return modelName(id) + (effort ? ` · ${effort}` : ''); };
+const price = (m) => (m.input == null || m.output == null ? 'price unknown' : m.input === 0 && m.output === 0 ? 'free' : `$${+m.input.toFixed(3)}/$${+m.output.toFixed(3)} per M`);
 
-async function init() {
-  const { models, mock } = await (await fetch('/api/models')).json();
-  MODELS = models;
-  if (mock) $('demo').style.display = 'inline';
-  $('picks').innerHTML = models.map((m, i) => `
-    <div class="pick ${i < 3 ? 'on' : ''}" data-id="${m.id}">
-      <label><input type="checkbox" ${i < 3 ? 'checked' : ''} /> ${esc(m.label)}</label>
-      <select aria-label="Effort for ${esc(m.label)}">${m.efforts.map((e) => `<option ${e === m.defaultEffort ? 'selected' : ''}>${e}</option>`).join('')}</select>
-      <span class="price">$${m.input}/$${m.output}</span>
-    </div>`).join('');
-  $('picks').addEventListener('change', (e) => { const p = e.target.closest('.pick'); if (p) p.classList.toggle('on', p.querySelector('input').checked); });
+function modelOptions(selected, withNone) {
+  const groups = new Map();
+  for (const m of MODELS) (groups.get(m.providerLabel) ?? groups.set(m.providerLabel, []).get(m.providerLabel)).push(m);
+  return (withNone ? `<option value="">None</option>` : '') + [...groups].map(([g, ms]) => `<optgroup label="${esc(g)}">${ms.map((m) => `<option value="${esc(m.id)}" ${m.id === selected ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</optgroup>`).join('');
+}
+
+function slotHTML(id) {
+  return `<div class="pick on slot">
+      <select class="model" aria-label="Model">${modelOptions(id)}</select>
+      <select class="effort" aria-label="Effort"></select>
+      <span class="price"></span>
+      <button class="x" title="Remove" aria-label="Remove model">✕</button>
+    </div>`;
+}
+
+function syncSlot(slot) {
+  const m = byId(slot.querySelector('.model').value);
+  const eff = slot.querySelector('.effort');
+  eff.innerHTML = m && m.efforts.length ? m.efforts.map((e) => `<option ${e === m.defaultEffort ? 'selected' : ''}>${esc(e)}</option>`).join('') : '';
+  eff.style.display = m && m.efforts.length ? '' : 'none';
+  slot.querySelector('.price').textContent = m ? price(m) : '';
+}
+
+function renderPicks() {
+  const slots = [...document.querySelectorAll('.slot')];
+  $('add')?.remove();
+  if (slots.length < MAX && MODELS.length) $('picks').insertAdjacentHTML('beforeend', `<button class="add" id="add">+ Add model</button>`);
+  for (const s of slots) s.querySelector('.x').style.display = slots.length > 1 ? '' : 'none';
+}
+
+function addSlot(id) {
+  const tmp = document.createElement('div');
+  tmp.innerHTML = slotHTML(id);
+  const slot = tmp.firstElementChild;
+  $('picks').insertBefore(slot, $('add'));
+  syncSlot(slot);
+  renderPicks();
+}
+
+async function init(refresh = false) {
+  const data = await (await fetch('/api/models' + (refresh ? '?refresh=1' : ''))).json();
+  MODELS = data.models;
+  MAX = data.maxContestants;
+  if (data.mock) $('demo').style.display = 'inline';
+  $('providers').innerHTML = data.providers.map((p) => `<span class="prov ${p.status === 'ready' ? 'ready' : ''}" title="${esc(p.note ?? '')}">${esc(p.label)}: ${p.status === 'ready' ? `${((n) => `${n} model${n === 1 ? "" : "s"}`)(MODELS.filter((m) => m.provider === p.id).length)}` : p.status === 'no-key' ? `set ${esc(p.apiKeyEnv)}` : 'not running'}</span>`).join('') +
+    ` <button class="x" id="refresh" title="Ask providers for their model lists again">↻ refresh</button>`;
+  $('refresh').onclick = () => init(true);
+  $('judge').innerHTML = modelOptions(byId(data.judge) ? data.judge : (MODELS[0]?.id ?? ''), true);
+  $('picks').innerHTML = '';
+  if (!MODELS.length) {
+    $('picks').innerHTML = '<span class="tag">No models available yet. Put at least one API key in <code>.env</code> (see <code>.env.example</code>) or start Ollama / LM Studio, then press refresh.</span>';
+    $('go').disabled = true;
+  } else {
+    $('go').disabled = false;
+    // Start with up to three models, preferring different providers.
+    const firstPerProvider = MODELS.filter((m, i) => MODELS.findIndex((x) => x.provider === m.provider) === i);
+    const start = [...firstPerProvider, ...MODELS].filter((m, i, a) => a.indexOf(m) === i).slice(0, 3);
+    for (const m of start) addSlot(m.id);
+  }
   loadBoard();
 }
+
+$('picks').addEventListener('change', (e) => { const s = e.target.closest('.slot'); if (s && e.target.classList.contains('model')) syncSlot(s); });
+$('picks').addEventListener('click', (e) => {
+  if (e.target.id === 'add') addSlot(MODELS[document.querySelectorAll('.slot').length % MODELS.length].id);
+  if (e.target.classList.contains('x')) { e.target.closest('.slot').remove(); renderPicks(); }
+});
 
 async function loadBoard() {
   const rows = await (await fetch('/api/leaderboard')).json();
@@ -101,28 +176,31 @@ async function loadBoard() {
 
 function chips(d) {
   const ms = (v) => (v == null ? '—' : v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`);
-  const tps = d.totalMs && d.ttftMs != null && d.totalMs > d.ttftMs ? Math.round(d.outputTokens / ((d.totalMs - d.ttftMs) / 1000)) : null;
-  return [`first token <b>${ms(d.ttftMs)}</b>`, `total <b>${ms(d.totalMs)}</b>`, `<b>${d.inputTokens}</b> in / <b>${d.outputTokens}</b> out`, tps ? `<b>${tps}</b> tok/s` : null, `<b>$${d.costUSD.toFixed(5)}</b>`]
+  const tps = d.outputTokens && d.totalMs && d.ttftMs != null && d.totalMs > d.ttftMs ? Math.round(d.outputTokens / ((d.totalMs - d.ttftMs) / 1000)) : null;
+  return [`first token <b>${ms(d.ttftMs)}</b>`, `total <b>${ms(d.totalMs)}</b>`, d.inputTokens != null ? `<b>${d.inputTokens}</b> in / <b>${d.outputTokens}</b> out` : 'tokens not reported', tps ? `<b>${tps}</b> tok/s` : null, `<b>${d.costUSD == null ? 'cost —' : '$' + d.costUSD.toFixed(5)}</b>`]
     .filter(Boolean).map((c) => `<span class="chip">${c}</span>`).join('');
 }
 
 async function run() {
-  const contestants = [...document.querySelectorAll('.pick')].filter((p) => p.querySelector('input').checked).map((p) => ({ model: p.dataset.id, effort: p.querySelector('select').value }));
+  const contestants = [...document.querySelectorAll('.slot')].map((s) => ({ model: s.querySelector('.model').value, effort: s.querySelector('.effort').value || null }));
   if (!contestants.length) return;
+  const keys = contestants.map((c) => (c.effort ? `${c.model}#${c.effort}` : c.model));
   $('go').disabled = true;
   $('verdict').style.display = 'none';
   $('total').textContent = '';
   $('grid').innerHTML = contestants.map((c, i) => `
     <article class="card" id="c${i}">
-      <h3>${esc(label(`${c.model}:${c.effort}`))}<span class="crown">WINNER</span></h3>
+      <h3>${esc(label(keys[i]))}<span class="crown">WINNER</span></h3>
       <div class="stats" id="s${i}"><span class="chip">waiting…</span></div>
       <div class="out wait" id="o${i}"></div>
       <div class="score" id="j${i}"></div>
     </article>`).join('');
-  const keyToSlot = Object.fromEntries(contestants.map((c, i) => [`${c.model}:${c.effort}`, i]));
+  // The same model can run twice (e.g. at two efforts), so map each key to every slot it fills.
+  const slotsFor = (key) => keys.flatMap((k, i) => (k === key ? [i] : []));
   let spend = 0;
+  let unknownCost = false;
   try {
-    const res = await fetch('/api/round', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: $('prompt').value, contestants, judge: $('judge').checked }) });
+    const res = await fetch('/api/round', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: $('prompt').value, contestants, judge: $('judge').value || null }) });
     if (!res.ok) throw new Error((await res.json()).error);
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -138,33 +216,33 @@ async function run() {
         const e = JSON.parse(line.slice(6));
         if (e.type === 'start') $(`s${e.slot}`).innerHTML = '<span class="chip">thinking…</span>';
         if (e.type === 'delta') $(`o${e.slot}`).textContent += e.text;
-        if (e.type === 'done') { $(`o${e.slot}`).classList.remove('wait'); $(`s${e.slot}`).innerHTML = chips(e); spend += e.costUSD; }
+        if (e.type === 'done') { $(`o${e.slot}`).classList.remove('wait'); $(`s${e.slot}`).innerHTML = chips(e); if (e.costUSD == null) unknownCost = true; else spend += e.costUSD; }
         if (e.type === 'error') {
           if (e.slot < 0) { $('verdict').style.display = 'block'; $('verdict').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
           else { $(`o${e.slot}`).classList.remove('wait'); $(`o${e.slot}`).innerHTML = `<span class="err">${esc(e.message)}</span>`; $(`s${e.slot}`).innerHTML = ''; }
         }
-        if (e.type === 'judging') { $('verdict').style.display = 'block'; $('verdict').innerHTML = '<span class="tag">The judge is reading the answers blind…</span>'; }
+        if (e.type === 'judging') { $('verdict').style.display = 'block'; $('verdict').innerHTML = `<span class="tag">${esc(modelName(e.judge))} is reading the answers blind…</span>`; }
         if (e.type === 'verdict') {
-          spend += e.costUSD;
+          if (e.costUSD == null) unknownCost = true; else spend += e.costUSD;
           const v = e.verdict;
           const winKey = v.labels[v.winner];
-          if (winKey != null) $(`c${keyToSlot[winKey]}`)?.classList.add('win');
-          for (const s of v.scores) {
-            const slot = keyToSlot[v.labels[s.label]];
-            if (slot == null) continue;
-            $(`j${slot}`).style.display = 'block';
-            $(`j${slot}`).innerHTML = `Judge: <b>${s.score}/10</b> · ${esc(s.reason)}`;
+          if (winKey != null) for (const s of slotsFor(winKey)) $(`c${s}`)?.classList.add('win');
+          for (const sc of v.scores) {
+            for (const s of slotsFor(v.labels[sc.label])) {
+              $(`j${s}`).style.display = 'block';
+              $(`j${s}`).innerHTML = `Judge: <b>${sc.score}/10</b> · ${esc(sc.reason)}`;
+            }
           }
           $('verdict').innerHTML = `<h2>Verdict: ${esc(winKey ? label(winKey) : v.winner)} wins</h2><div class="tag">${esc(v.summary)}</div>`;
         }
-        if (e.type === 'end') $('total').textContent = `Round cost $${spend.toFixed(4)}`;
+        if (e.type === 'end') $('total').textContent = `Round cost $${spend.toFixed(4)}${unknownCost ? ' + unpriced models' : ''}`;
       }
     }
   } catch (err) {
     $('verdict').style.display = 'block';
     $('verdict').innerHTML = `<span class="err">${esc(err.message)}</span>`;
   } finally {
-    $('go').disabled = false;
+    $('go').disabled = !MODELS.length;
     loadBoard();
   }
 }

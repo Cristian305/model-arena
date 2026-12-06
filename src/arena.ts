@@ -1,41 +1,39 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
-import { JUDGE_MODEL, costUSD, modelInfo, type Effort } from './models.ts';
+import { contestantKey, costUSD, type ArenaModel } from './config.ts';
+import type { Provider } from './providers/types.ts';
 
 export interface Contestant {
-  model: string;
-  effort: Effort;
+  model: ArenaModel;
+  effort: string | null;
 }
 
 /** Events streamed to the browser while a round runs. */
 export type ArenaEvent =
-  | { type: 'start'; slot: number; model: string; effort: Effort }
+  | { type: 'start'; slot: number; key: string }
   | { type: 'delta'; slot: number; text: string }
   | {
       type: 'done';
       slot: number;
       ttftMs: number | null;
       totalMs: number;
-      inputTokens: number;
-      outputTokens: number;
-      costUSD: number;
+      inputTokens: number | null;
+      outputTokens: number | null;
+      costUSD: number | null;
       stopReason: string | null;
     }
   | { type: 'error'; slot: number; message: string }
-  | { type: 'judging' }
-  | { type: 'verdict'; verdict: Verdict; costUSD: number }
+  | { type: 'judging'; judge: string }
+  | { type: 'verdict'; verdict: Verdict; costUSD: number | null }
   | { type: 'end' };
 
 export interface Answer {
   slot: number;
-  model: string;
-  effort: Effort;
+  key: string;
   text: string;
   ok: boolean;
 }
 
-const VerdictSchema = z.object({
+export const VerdictSchema = z.object({
   scores: z.array(
     z.object({
       label: z.string().describe('The anonymous label of the answer, e.g. "A"'),
@@ -48,58 +46,43 @@ const VerdictSchema = z.object({
 });
 export type Verdict = z.infer<typeof VerdictSchema> & { labels: Record<string, string> };
 
-/** Typed SDK errors into a short, readable message. */
-function describeError(err: unknown): string {
-  if (err instanceof Anthropic.AuthenticationError) return 'Not signed in: run `ant auth login` or set ANTHROPIC_API_KEY.';
-  if (err instanceof Anthropic.PermissionDeniedError) return 'This account does not have access to this model.';
-  if (err instanceof Anthropic.NotFoundError) return 'Model not found for this account.';
-  if (err instanceof Anthropic.RateLimitError) return 'Rate limited. Try again in a moment.';
-  if (err instanceof Anthropic.BadRequestError) return `Bad request: ${err.message}`;
-  if (err instanceof Anthropic.APIError) return `API error ${err.status ?? ''}: ${err.message}`;
-  return err instanceof Error ? err.message : String(err);
-}
+const JUDGE_SYSTEM =
+  'You judge answers to the same prompt written by different AI models. The answers are anonymous. ' +
+  'Score each on correctness first, then how well it serves the person who asked, then clarity. ' +
+  'Length is not a virtue: a short answer that fully solves the problem beats a long one that does not.';
+
+export type ClientFor = (providerId: string) => Provider;
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** Runs one contestant, streaming text out as it arrives and timing the first answer token. */
-async function runOne(client: Anthropic, prompt: string, c: Contestant, slot: number, emit: (e: ArenaEvent) => void): Promise<Answer> {
-  emit({ type: 'start', slot, model: c.model, effort: c.effort });
+async function runOne(clientFor: ClientFor, prompt: string, c: Contestant, slot: number, emit: (e: ArenaEvent) => void, signal?: AbortSignal): Promise<Answer> {
+  const key = contestantKey(c.model.id, c.effort);
+  emit({ type: 'start', slot, key });
   const started = performance.now();
   let ttft: number | null = null;
   let text = '';
   try {
-    // No refusal fallback here on purpose: a fallback would silently answer with a different model,
-    // which defeats a side-by-side comparison. A refusal is shown as that model's result instead.
-    const stream = client.messages.stream({
-      model: c.model,
-      max_tokens: 64000,
-      output_config: { effort: c.effort },
-      messages: [{ role: 'user', content: prompt }],
+    const result = await clientFor(c.model.provider).stream({ model: c.model.model, prompt, effort: c.effort, signal }, (t) => {
+      ttft ??= performance.now() - started;
+      text += t;
+      emit({ type: 'delta', slot, text: t });
     });
-    for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-        ttft ??= performance.now() - started;
-        text += event.delta.text;
-        emit({ type: 'delta', slot, text: event.delta.text });
-      }
-    }
-    const final = await stream.finalMessage();
-    if (final.stop_reason === 'refusal') {
-      const why = final.stop_details?.explanation ?? 'The model declined this prompt.';
-      emit({ type: 'delta', slot, text: `\n\n[Declined: ${why}]` });
-    }
+    if (result.refusal) emit({ type: 'delta', slot, text: `\n\n[Declined: ${result.refusal}]` });
     emit({
       type: 'done',
       slot,
       ttftMs: ttft === null ? null : Math.round(ttft),
       totalMs: Math.round(performance.now() - started),
-      inputTokens: final.usage.input_tokens,
-      outputTokens: final.usage.output_tokens,
-      costUSD: costUSD(c.model, final.usage),
-      stopReason: final.stop_reason,
+      inputTokens: result.usage?.input ?? null,
+      outputTokens: result.usage?.output ?? null,
+      costUSD: result.usage ? costUSD(c.model, result.usage) : null,
+      stopReason: result.stopReason,
     });
-    return { slot, model: c.model, effort: c.effort, text, ok: final.stop_reason !== 'refusal' && text.length > 0 };
+    return { slot, key, text, ok: !result.refusal && text.length > 0 };
   } catch (err) {
-    emit({ type: 'error', slot, message: describeError(err) });
-    return { slot, model: c.model, effort: c.effort, text, ok: false };
+    emit({ type: 'error', slot, message: message(err) });
+    return { slot, key, text, ok: false };
   }
 }
 
@@ -113,39 +96,42 @@ export function blind(answers: Answer[], rand: () => number = Math.random) {
   const labels: Record<string, string> = {};
   const blocks = pool.map((a, i) => {
     const label = String.fromCharCode(65 + i);
-    labels[label] = `${a.model}:${a.effort}`;
+    labels[label] = a.key;
     return `<answer label="${label}">\n${a.text}\n</answer>`;
   });
   return { labels, blocks };
 }
 
-async function judge(client: Anthropic, prompt: string, answers: Answer[], emit: (e: ArenaEvent) => void) {
+async function judge(clientFor: ClientFor, judgeModel: ArenaModel, prompt: string, answers: Answer[], emit: (e: ArenaEvent) => void, signal?: AbortSignal) {
   const { labels, blocks } = blind(answers);
   if (blocks.length < 2) return;
-  emit({ type: 'judging' });
+  emit({ type: 'judging', judge: judgeModel.id });
   try {
-    const res = await client.messages.parse({
-      model: JUDGE_MODEL,
-      max_tokens: 16000,
-      output_config: { effort: 'medium', format: zodOutputFormat(VerdictSchema) },
-      system:
-        'You judge answers to the same prompt written by different AI models. The answers are anonymous. ' +
-        'Score each on correctness first, then how well it serves the person who asked, then clarity. ' +
-        'Length is not a virtue: a short answer that fully solves the problem beats a long one that does not.',
-      messages: [{ role: 'user', content: `<prompt>\n${prompt}\n</prompt>\n\n${blocks.join('\n\n')}` }],
+    const { value, usage } = await clientFor(judgeModel.provider).judge({
+      model: judgeModel.model,
+      system: JUDGE_SYSTEM,
+      prompt: `<prompt>\n${prompt}\n</prompt>\n\n${blocks.join('\n\n')}`,
+      schema: VerdictSchema,
+      signal,
     });
-    if (!res.parsed_output) throw new Error('The judge returned no verdict.');
-    emit({ type: 'verdict', verdict: { ...res.parsed_output, labels }, costUSD: costUSD(JUDGE_MODEL, res.usage) });
+    if (!labels[value.winner]) throw new Error(`the judge named an answer that doesn't exist ("${value.winner}")`);
+    emit({ type: 'verdict', verdict: { ...value, labels }, costUSD: usage ? costUSD(judgeModel, usage) : null });
   } catch (err) {
-    emit({ type: 'error', slot: -1, message: `Judge: ${describeError(err)}` });
+    emit({ type: 'error', slot: -1, message: `Judge: ${message(err)}` });
   }
 }
 
 /** One round: every contestant in parallel, then an optional blind judgement. */
-export async function runRound(client: Anthropic, prompt: string, contestants: Contestant[], withJudge: boolean, emit: (e: ArenaEvent) => void) {
-  const valid = contestants.filter((c) => modelInfo(c.model));
-  const answers = await Promise.all(valid.map((c, i) => runOne(client, prompt, c, i, emit)));
-  if (withJudge) await judge(client, prompt, answers, emit);
+export async function runRound(
+  clientFor: ClientFor,
+  prompt: string,
+  contestants: Contestant[],
+  judgeModel: ArenaModel | null,
+  emit: (e: ArenaEvent) => void,
+  signal?: AbortSignal,
+) {
+  const answers = await Promise.all(contestants.map((c, i) => runOne(clientFor, prompt, c, i, emit, signal)));
+  if (judgeModel && !signal?.aborted) await judge(clientFor, judgeModel, prompt, answers, emit, signal);
   emit({ type: 'end' });
   return answers;
 }
