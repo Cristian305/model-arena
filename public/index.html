@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Model Arena</title>
+<style>
+  :root { --bg:#0b0f17; --panel:#121826; --line:#222b3d; --text:#e7ecf5; --dim:#8a96ad; --accent:#ff8a3d; --good:#3ddc97; --bad:#ff5d6c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display:flex; align-items:baseline; gap:14px; padding:22px 28px 6px; }
+  h1 { margin:0; font-size:22px; letter-spacing:-.02em; }
+  h1 span { color:var(--accent); }
+  .tag { color:var(--dim); font-size:13px; }
+  .demo { margin-left:auto; padding:3px 10px; border-radius:999px; background:#3a2a10; color:#ffc46b; font-size:12px; display:none; }
+  main { padding:12px 28px 40px; display:grid; gap:18px; }
+  .composer { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px; display:grid; gap:12px; }
+  textarea { width:100%; min-height:90px; resize:vertical; background:#0d1320; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:12px; font:inherit; }
+  textarea:focus, select:focus, button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .picks { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .pick { display:flex; align-items:center; gap:6px; padding:6px 8px 6px 10px; border:1px solid var(--line); border-radius:10px; background:#0d1320; }
+  .pick.on { border-color:#3b4a6b; background:#16203a; }
+  .pick label { display:flex; gap:6px; align-items:center; cursor:pointer; }
+  select { background:#0b1120; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:3px 6px; font:inherit; font-size:13px; }
+  .price { color:var(--dim); font-size:12px; }
+  .actions { display:flex; gap:12px; align-items:center; margin-left:auto; }
+  button { background:var(--accent); color:#1a0e04; border:0; border-radius:10px; padding:10px 18px; font:inherit; font-weight:700; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; display:flex; flex-direction:column; min-height:220px; overflow:hidden; }
+  .card.win { border-color:var(--good); box-shadow:0 0 0 1px var(--good), 0 10px 40px -20px var(--good); }
+  .card h3 { margin:0; padding:12px 14px 4px; font-size:15px; display:flex; gap:8px; align-items:center; }
+  .card h3 small { color:var(--dim); font-weight:500; }
+  .crown { margin-left:auto; color:var(--good); font-size:12px; font-weight:700; display:none; }
+  .card.win .crown { display:inline; }
+  .stats { display:flex; flex-wrap:wrap; gap:6px; padding:4px 14px 10px; border-bottom:1px solid var(--line); }
+  .chip { font:12px ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--dim); background:#0d1320; border:1px solid var(--line); border-radius:6px; padding:2px 7px; }
+  .chip b { color:var(--text); font-weight:600; }
+  .out { padding:12px 14px; white-space:pre-wrap; overflow-wrap:anywhere; flex:1; max-height:520px; overflow:auto; }
+  .out.wait::after { content:"▍"; color:var(--accent); animation:blink 1s steps(2) infinite; }
+  .err { color:var(--bad); }
+  .score { padding:8px 14px 12px; color:var(--dim); font-size:13px; border-top:1px solid var(--line); display:none; }
+  .score b { color:var(--text); }
+  @keyframes blink { 50% { opacity:0; } }
+  .verdict, .board { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
+  .verdict { display:none; }
+  .verdict h2, .board h2 { margin:0 0 6px; font-size:15px; }
+  .board table { width:100%; border-collapse:collapse; font-size:14px; }
+  .board td, .board th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); }
+  .board th { color:var(--dim); font-weight:500; }
+  .bar { height:6px; border-radius:3px; background:var(--good); }
+  .empty { color:var(--dim); font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Model <span>Arena</span></h1>
+  <div class="tag">One prompt, several Claude models, a blind judge.</div>
+  <div class="demo" id="demo">Demo mode: no API calls</div>
+</header>
+<main>
+  <section class="composer">
+    <textarea id="prompt" placeholder="Ask something hard. Every selected model answers at once.">Explain why the sky is blue to a 10-year-old, in under 100 words.</textarea>
+    <div class="picks" id="picks"></div>
+    <div class="picks">
+      <label class="tag"><input type="checkbox" id="judge" checked /> Blind judge (Claude Opus 5.5 scores the answers without seeing which model wrote them)</label>
+      <div class="actions"><span class="tag" id="total"></span><button id="go">Run round</button></div>
+    </div>
+  </section>
+  <section class="verdict" id="verdict"></section>
+  <section class="grid" id="grid"></section>
+  <section class="board"><h2>Leaderboard</h2><div id="board" class="empty">Judged rounds show up here.</div></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+let MODELS = [];
+const label = (key) => { const [id, effort] = key.split(':'); return `${(MODELS.find((m) => m.id === id) || { label: id }).label} · ${effort}`; };
+
+async function init() {
+  const { models, mock } = await (await fetch('/api/models')).json();
+  MODELS = models;
+  if (mock) $('demo').style.display = 'inline';
+  $('picks').innerHTML = models.map((m, i) => `
+    <div class="pick ${i < 3 ? 'on' : ''}" data-id="${m.id}">
+      <label><input type="checkbox" ${i < 3 ? 'checked' : ''} /> ${esc(m.label)}</label>
+      <select aria-label="Effort for ${esc(m.label)}">${m.efforts.map((e) => `<option ${e === m.defaultEffort ? 'selected' : ''}>${e}</option>`).join('')}</select>
+      <span class="price">$${m.input}/$${m.output}</span>
+    </div>`).join('');
+  $('picks').addEventListener('change', (e) => { const p = e.target.closest('.pick'); if (p) p.classList.toggle('on', p.querySelector('input').checked); });
+  loadBoard();
+}
+
+async function loadBoard() {
+  const rows = await (await fetch('/api/leaderboard')).json();
+  if (!rows.length) return;
+  $('board').className = '';
+  $('board').innerHTML = `<table><tr><th>Model</th><th>Wins</th><th>Rounds</th><th style="width:40%">Win rate</th></tr>${rows.map((r) => `
+    <tr><td>${esc(label(r.key))}</td><td>${r.wins}</td><td>${r.rounds}</td><td><div class="bar" style="width:${Math.round((100 * r.wins) / r.rounds)}%"></div></td></tr>`).join('')}</table>`;
+}
+
+function chips(d) {
+  const ms = (v) => (v == null ? '—' : v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`);
+  const tps = d.totalMs && d.ttftMs != null && d.totalMs > d.ttftMs ? Math.round(d.outputTokens / ((d.totalMs - d.ttftMs) / 1000)) : null;
+  return [`first token <b>${ms(d.ttftMs)}</b>`, `total <b>${ms(d.totalMs)}</b>`, `<b>${d.inputTokens}</b> in / <b>${d.outputTokens}</b> out`, tps ? `<b>${tps}</b> tok/s` : null, `<b>$${d.costUSD.toFixed(5)}</b>`]
+    .filter(Boolean).map((c) => `<span class="chip">${c}</span>`).join('');
+}
+
+async function run() {
+  const contestants = [...document.querySelectorAll('.pick')].filter((p) => p.querySelector('input').checked).map((p) => ({ model: p.dataset.id, effort: p.querySelector('select').value }));
+  if (!contestants.length) return;
+  $('go').disabled = true;
+  $('verdict').style.display = 'none';
+  $('total').textContent = '';
+  $('grid').innerHTML = contestants.map((c, i) => `
+    <article class="card" id="c${i}">
+      <h3>${esc(label(`${c.model}:${c.effort}`))}<span class="crown">WINNER</span></h3>
+      <div class="stats" id="s${i}"><span class="chip">waiting…</span></div>
+      <div class="out wait" id="o${i}"></div>
+      <div class="score" id="j${i}"></div>
+    </article>`).join('');
+  const keyToSlot = Object.fromEntries(contestants.map((c, i) => [`${c.model}:${c.effort}`, i]));
+  let spend = 0;
+  try {
+    const res = await fetch('/api/round', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: $('prompt').value, contestants, judge: $('judge').checked }) });
+    if (!res.ok) throw new Error((await res.json()).error);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (!line.startsWith('data: ')) continue;
+        const e = JSON.parse(line.slice(6));
+        if (e.type === 'start') $(`s${e.slot}`).innerHTML = '<span class="chip">thinking…</span>';
+        if (e.type === 'delta') $(`o${e.slot}`).textContent += e.text;
+        if (e.type === 'done') { $(`o${e.slot}`).classList.remove('wait'); $(`s${e.slot}`).innerHTML = chips(e); spend += e.costUSD; }
+        if (e.type === 'error') {
+          if (e.slot < 0) { $('verdict').style.display = 'block'; $('verdict').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+          else { $(`o${e.slot}`).classList.remove('wait'); $(`o${e.slot}`).innerHTML = `<span class="err">${esc(e.message)}</span>`; $(`s${e.slot}`).innerHTML = ''; }
+        }
+        if (e.type === 'judging') { $('verdict').style.display = 'block'; $('verdict').innerHTML = '<span class="tag">The judge is reading the answers blind…</span>'; }
+        if (e.type === 'verdict') {
+          spend += e.costUSD;
+          const v = e.verdict;
+          const winKey = v.labels[v.winner];
+          if (winKey != null) $(`c${keyToSlot[winKey]}`)?.classList.add('win');
+          for (const s of v.scores) {
+            const slot = keyToSlot[v.labels[s.label]];
+            if (slot == null) continue;
+            $(`j${slot}`).style.display = 'block';
+            $(`j${slot}`).innerHTML = `Judge: <b>${s.score}/10</b> · ${esc(s.reason)}`;
+          }
+          $('verdict').innerHTML = `<h2>Verdict: ${esc(winKey ? label(winKey) : v.winner)} wins</h2><div class="tag">${esc(v.summary)}</div>`;
+        }
+        if (e.type === 'end') $('total').textContent = `Round cost $${spend.toFixed(4)}`;
+      }
+    }
+  } catch (err) {
+    $('verdict').style.display = 'block';
+    $('verdict').innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  } finally {
+    $('go').disabled = false;
+    loadBoard();
+  }
+}
+
+$('go').addEventListener('click', run);
+$('prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(); });
+init();
+</script>
+</body>
+</html>

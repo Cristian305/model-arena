@@ -1,0 +1,24 @@
+{
+  "name": "model-arena",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Send one prompt to several Claude models at once and compare answers, speed and cost, with a blind AI judge.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "demo": "MOCK=1 node src/server.ts",
+    "typecheck": "tsc",
+    "test": "node --test src/*.test.ts"
+  },
+  "engines": {
+    "node": ">=23.6"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
