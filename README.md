@@ -54,6 +54,26 @@ Everything lives in [`arena.config.json`](arena.config.json). A provider looks l
 - **`judge`** at the top of the file is the default judge, as `"provider/model"`. You can change it in the UI per round.
 - Point `ARENA_CONFIG` at another file to keep a personal config outside the repo.
 
+## Scoring quality and correctness
+
+Every judged answer is scored from 1 to 10 on four criteria. The overall score is a weighted mean computed by the arena, not the judge, so the weights are fixed:
+
+| Criterion | Weight | What it measures |
+| --- | --- | --- |
+| Correctness | 40% | Facts, reasoning, code and maths are right. The judge is told to verify them, not take them on trust. |
+| Completeness | 25% | Covers everything the prompt asked for. |
+| Instructions | 20% | Follows the prompt's constraints: format, length, audience, language. |
+| Clarity | 15% | Easy to follow. Length is not rewarded. |
+
+The judge also lists each concrete problem it found (a wrong fact, a bug, a missed requirement), shown under the answer.
+
+Open **Correctness** in the UI to go further:
+
+- **Reference answer**: a known-good answer. The judge treats it as correct and scores correctness by agreement with it. With a reference, even a single model can be judged.
+- **Automatic check**: a pass/fail test that runs on every answer without asking a model. It can check that the answer *contains* a string, *is exactly* a string, *matches a regex*, or ends with a *final number* equal to a value (separators like `1,234` are handled). Case, extra spaces and trailing punctuation are ignored.
+
+The leaderboard ranks models by average quality, and also shows average correctness, wins out of judged rounds, and checks passed. The weights and judge instructions live in `src/scoring.ts`.
+
 ## How it works
 
 ```
@@ -61,6 +81,7 @@ src/
   server.ts            node:http server: serves the page, streams rounds as server-sent events, appends results to data/runs.jsonl
   arena.ts             runs contestants in parallel, times the first token, blinds the answers and asks the judge
   config.ts            config schema (zod), pricing maths
+  scoring.ts           judge rubric and weights, automatic checks, leaderboard maths
   providers/
     types.ts           the Provider interface: stream(), judge(), listModels()
     anthropic.ts       Anthropic SDK; the judge uses structured outputs

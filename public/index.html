@@ -41,6 +41,20 @@
   .err { color:var(--bad); }
   .score { padding:8px 14px 12px; color:var(--dim); font-size:13px; border-top:1px solid var(--line); display:none; }
   .score b { color:var(--text); }
+  .rubric { display:grid; grid-template-columns:auto 1fr auto; gap:3px 8px; align-items:center; margin:6px 0; font-size:12px; }
+  .rubric .track { height:5px; border-radius:3px; background:#0d1320; overflow:hidden; }
+  .rubric .fill { height:100%; background:var(--accent); }
+  .overall { font-size:20px; font-weight:700; color:var(--text); }
+  .issues { margin:6px 0 0; padding-left:18px; color:#ffb4bb; }
+  .check { font:12px ui-monospace, SFMono-Regular, Menlo, monospace; border-radius:6px; padding:2px 7px; border:1px solid; }
+  .check.pass { color:var(--good); border-color:#1f4d3a; }
+  .check.fail { color:var(--bad); border-color:#5a2430; }
+  details.correct summary { cursor:pointer; color:var(--dim); font-size:13px; }
+  details.correct[open] summary { margin-bottom:8px; }
+  details.correct textarea { min-height:56px; }
+  .checkrow { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  .checkrow input { flex:1 1 200px; min-width:0; background:#0d1320; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:5px 8px; font:inherit; font-size:13px; }
+  .board .num { font-variant-numeric:tabular-nums; }
   @keyframes blink { 50% { opacity:0; } }
   .verdict, .board { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
   .verdict { display:none; }
@@ -74,17 +88,32 @@
   <section class="composer">
     <textarea id="prompt" placeholder="Ask something hard. Every selected model answers at once.">Explain why the sky is blue to a 10-year-old, in under 100 words.</textarea>
     <div class="picks" id="picks"></div>
+    <details class="correct" id="correct">
+      <summary>Correctness: reference answer and automatic check (optional)</summary>
+      <textarea id="reference" placeholder="Reference answer. The judge treats it as correct and scores correctness against it."></textarea>
+      <div class="checkrow">
+        <label class="tag" for="checkType">Automatic check</label>
+        <select id="checkType">
+          <option value="">None</option>
+          <option value="contains">Answer contains</option>
+          <option value="exact">Answer is exactly</option>
+          <option value="regex">Answer matches regex</option>
+          <option value="number">Final number equals</option>
+        </select>
+        <input id="checkValue" placeholder="Value to check for" aria-label="Check value" />
+      </div>
+    </details>
     <div class="row">
       <label class="tag" for="judge">Blind judge</label>
       <select id="judge" aria-describedby="judgehelp"></select>
-      <span class="tag" id="judgehelp">scores the answers without seeing which model wrote them</span>
+      <span class="tag" id="judgehelp">scores correctness, completeness, instructions and clarity without seeing which model wrote each answer</span>
       <div class="actions"><span class="tag" id="total"></span><button id="go">Run round</button></div>
     </div>
     <div class="providers" id="providers"></div>
   </section>
   <section class="verdict" id="verdict"></section>
   <section class="grid" id="grid"></section>
-  <section class="board"><h2>Leaderboard</h2><div id="board" class="empty">Judged rounds show up here.</div></section>
+  <section class="board"><h2>Leaderboard</h2><div id="board" class="empty">Judged or checked rounds show up here.</div></section>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -170,8 +199,16 @@ async function loadBoard() {
   const rows = await (await fetch('/api/leaderboard')).json();
   if (!rows.length) return;
   $('board').className = '';
-  $('board').innerHTML = `<table><tr><th>Model</th><th>Wins</th><th>Rounds</th><th style="width:40%">Win rate</th></tr>${rows.map((r) => `
-    <tr><td>${esc(label(r.key))}</td><td>${r.wins}</td><td>${r.rounds}</td><td><div class="bar" style="width:${Math.round((100 * r.wins) / r.rounds)}%"></div></td></tr>`).join('')}</table>`;
+  const n = (v) => (v == null ? '—' : v.toFixed(1));
+  $('board').innerHTML = `<table><tr><th>Model</th><th>Avg quality</th><th>Avg correctness</th><th>Wins</th><th>Checks passed</th><th style="width:22%">Quality</th></tr>${rows.map((r) => `
+    <tr><td>${esc(label(r.key))}</td><td class="num">${n(r.avgOverall)}</td><td class="num">${n(r.avgCorrectness)}</td><td class="num">${r.wins} / ${r.judged}</td><td class="num">${r.checks ? `${r.checksPassed} / ${r.checks}` : '—'}</td><td><div class="bar" style="width:${(r.avgOverall ?? 0) * 10}%"></div></td></tr>`).join('')}</table>`;
+}
+
+const CRITERIA = [['correctness', 'Correctness'], ['completeness', 'Completeness'], ['instructions', 'Instructions'], ['clarity', 'Clarity']];
+function scorePanel(sc) {
+  const rows = CRITERIA.map(([k, name]) => `<span>${name}</span><div class="track"><div class="fill" style="width:${sc[k] * 10}%"></div></div><b>${sc[k]}</b>`).join('');
+  const issues = sc.issues?.length ? `<ul class="issues">${sc.issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '';
+  return `<div>Judge: <span class="overall">${sc.overall.toFixed(1)}</span>/10 overall</div><div class="rubric">${rows}</div>${esc(sc.reason)}${issues}`;
 }
 
 function chips(d) {
@@ -200,7 +237,7 @@ async function run() {
   let spend = 0;
   let unknownCost = false;
   try {
-    const res = await fetch('/api/round', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: $('prompt').value, contestants, judge: $('judge').value || null }) });
+    const res = await fetch('/api/round', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: $('prompt').value, contestants, judge: $('judge').value || null, reference: $('reference').value.trim() || undefined, check: $('checkType').value && $('checkValue').value.trim() ? { type: $('checkType').value, value: $('checkValue').value.trim() } : undefined }) });
     if (!res.ok) throw new Error((await res.json()).error);
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -217,6 +254,7 @@ async function run() {
         if (e.type === 'start') $(`s${e.slot}`).innerHTML = '<span class="chip">thinking…</span>';
         if (e.type === 'delta') $(`o${e.slot}`).textContent += e.text;
         if (e.type === 'done') { $(`o${e.slot}`).classList.remove('wait'); $(`s${e.slot}`).innerHTML = chips(e); if (e.costUSD == null) unknownCost = true; else spend += e.costUSD; }
+        if (e.type === 'check') $(`s${e.slot}`).insertAdjacentHTML('beforeend', `<span class="check ${e.pass ? 'pass' : 'fail'}" title="${esc(e.detail)}">${e.pass ? '✓ check passed' : '✗ check failed'}</span>`);
         if (e.type === 'error') {
           if (e.slot < 0) { $('verdict').style.display = 'block'; $('verdict').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
           else { $(`o${e.slot}`).classList.remove('wait'); $(`o${e.slot}`).innerHTML = `<span class="err">${esc(e.message)}</span>`; $(`s${e.slot}`).innerHTML = ''; }
@@ -230,7 +268,7 @@ async function run() {
           for (const sc of v.scores) {
             for (const s of slotsFor(v.labels[sc.label])) {
               $(`j${s}`).style.display = 'block';
-              $(`j${s}`).innerHTML = `Judge: <b>${sc.score}/10</b> · ${esc(sc.reason)}`;
+              $(`j${s}`).innerHTML = scorePanel(sc);
             }
           }
           $('verdict').innerHTML = `<h2>Verdict: ${esc(winKey ? label(winKey) : v.winner)} wins</h2><div class="tag">${esc(v.summary)}</div>`;

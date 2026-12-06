@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blind, runRound, type Answer, type ArenaEvent } from './arena.ts';
+import { blind, contestantResults, runRound, type Answer, type ArenaEvent } from './arena.ts';
 import { contestantKey, costUSD, parseConfig, pinnedModel } from './config.ts';
 import { mockProvider } from './mock.ts';
 
@@ -49,7 +49,11 @@ test('runRound() streams every contestant and gets a verdict naming a real conte
   const [one, two] = p.models.map((m) => pinnedModel(p, m));
   const events: ArenaEvent[] = [];
   const fast = { ...mockProvider, stream: (req: Parameters<typeof mockProvider.stream>[0], onText: (t: string) => void) => (onText(`hi from ${req.model}`), Promise.resolve({ usage: { input: 10, output: 5 }, stopReason: 'stop' })) };
-  await runRound(() => fast, 'hello', [{ model: one, effort: null }, { model: two, effort: null }], one, (e) => events.push(e));
+  const result = await runRound(
+    () => fast,
+    { prompt: 'hello', contestants: [{ model: one, effort: null }, { model: two, effort: null }], judge: one, check: { type: 'contains', value: 'hi from one' } },
+    (e) => events.push(e),
+  );
 
   const done = events.filter((e) => e.type === 'done');
   assert.equal(done.length, 2);
@@ -59,4 +63,12 @@ test('runRound() streams every contestant and gets a verdict naming a real conte
   assert.ok(verdict && verdict.type === 'verdict');
   assert.ok(['demo/one', 'demo/two'].includes(verdict.verdict.labels[verdict.verdict.winner]));
   assert.equal(events.at(-1)?.type, 'end');
+
+  // Rubric scores get a computed overall, and the automatic check runs on each answer.
+  for (const sc of verdict.verdict.scores) assert.equal(typeof sc.overall, 'number');
+  const checks = events.flatMap((e) => (e.type === 'check' ? [[e.slot, e.pass]] : []));
+  assert.deepEqual(checks.sort(), [[0, true], [1, false]]);
+  const saved = contestantResults(result);
+  assert.deepEqual(saved.map((r) => r.check), [true, false]);
+  assert.ok(saved.every((r) => typeof r.overall === 'number'));
 });

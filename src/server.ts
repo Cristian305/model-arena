@@ -1,10 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { runRound, type ArenaEvent, type Contestant, type Verdict } from './arena.ts';
+import { contestantResults, runRound, type ArenaEvent, type RoundSpec } from './arena.ts';
 import { ROOT, contestantKey, loadConfig, type ArenaModel } from './config.ts';
 import { mockProvider } from './mock.ts';
 import { Registry } from './providers/index.ts';
+import { CheckSchema, leaderboard, type ContestantResult } from './scoring.ts';
 
 const PUBLIC = path.join(ROOT, 'public');
 const RUNS = path.join(ROOT, 'data', 'runs.jsonl');
@@ -22,6 +23,9 @@ interface Run {
   contestants: string[]; // contestant keys: "provider/model" or "provider/model#effort"
   judge: string | null;
   winner: string | null;
+  reference?: string;
+  check?: RoundSpec['check'];
+  results?: ContestantResult[];
 }
 
 async function readRuns(): Promise<Run[]> {
@@ -36,21 +40,6 @@ async function readRuns(): Promise<Run[]> {
   }
 }
 
-/** Wins per contestant across judged rounds. */
-async function leaderboard() {
-  const rows = new Map<string, { key: string; wins: number; rounds: number }>();
-  for (const run of await readRuns()) {
-    if (!run.winner) continue;
-    for (const key of new Set(run.contestants)) {
-      const row = rows.get(key) ?? { key, wins: 0, rounds: 0 };
-      row.rounds++;
-      if (run.winner === key) row.wins++;
-      rows.set(key, row);
-    }
-  }
-  return [...rows.values()].sort((a, b) => b.wins / b.rounds - a.wins / a.rounds || b.rounds - a.rounds);
-}
-
 async function body(req: IncomingMessage): Promise<unknown> {
   let raw = '';
   for await (const chunk of req) {
@@ -60,13 +49,13 @@ async function body(req: IncomingMessage): Promise<unknown> {
   return JSON.parse(raw);
 }
 
-async function parseRound(input: unknown): Promise<{ prompt: string; contestants: Contestant[]; judge: ArenaModel | null }> {
-  const o = input as { prompt?: unknown; contestants?: unknown; judge?: unknown };
+async function parseRound(input: unknown): Promise<RoundSpec> {
+  const o = input as { prompt?: unknown; contestants?: unknown; judge?: unknown; reference?: unknown; check?: unknown };
   if (typeof o.prompt !== 'string' || !o.prompt.trim()) throw new Error('Write a prompt first.');
   if (!Array.isArray(o.contestants) || o.contestants.length < 1 || o.contestants.length > MAX_CONTESTANTS) {
     throw new Error(`Pick one to ${MAX_CONTESTANTS} models.`);
   }
-  const contestants: Contestant[] = [];
+  const contestants: RoundSpec['contestants'] = [];
   for (const c of o.contestants as { model?: unknown; effort?: unknown }[]) {
     const model = typeof c.model === 'string' ? await registry.find(c.model) : undefined;
     if (!model) throw new Error(`Unknown or unavailable model: ${String(c.model)}`);
@@ -78,7 +67,14 @@ async function parseRound(input: unknown): Promise<{ prompt: string; contestants
     judge = (await registry.find(o.judge)) ?? null;
     if (!judge) throw new Error(`Unknown or unavailable judge model: ${o.judge}`);
   }
-  return { prompt: o.prompt.slice(0, 20_000), contestants, judge };
+  const reference = typeof o.reference === 'string' && o.reference.trim() ? o.reference.slice(0, 20_000) : undefined;
+  let check: RoundSpec['check'];
+  if (o.check != null) {
+    const parsed = CheckSchema.safeParse(o.check);
+    if (!parsed.success) throw new Error('The automatic check needs a type (contains, exact, regex or number) and a value.');
+    check = parsed.data;
+  }
+  return { prompt: o.prompt.slice(0, 20_000), contestants, judge, reference, check };
 }
 
 async function handleRound(req: IncomingMessage, res: ServerResponse) {
@@ -97,22 +93,23 @@ async function handleRound(req: IncomingMessage, res: ServerResponse) {
 
   // Server-sent events: one JSON event per message as each model streams
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-  let verdict: Verdict | null = null;
   const emit = (e: ArenaEvent) => {
-    if (e.type === 'verdict') verdict = e.verdict;
     if (!res.writableEnded) res.write(`data: ${JSON.stringify(e)}\n\n`);
   };
-  await runRound((id) => registry.client(id), round.prompt, round.contestants, round.judge, emit, abort.signal);
+  const result = await runRound((id) => registry.client(id), round, emit, abort.signal);
   res.end();
   if (abort.signal.aborted) return;
 
-  const v = verdict as Verdict | null;
+  const v = result.verdict;
   const run: Run = {
     at: new Date().toISOString(),
     prompt: round.prompt,
     contestants: round.contestants.map((c) => contestantKey(c.model.id, c.effort)),
     judge: round.judge?.id ?? null,
     winner: v ? (v.labels[v.winner] ?? null) : null,
+    reference: round.reference,
+    check: round.check,
+    results: contestantResults(result),
   };
   await mkdir(path.dirname(RUNS), { recursive: true });
   await appendFile(RUNS, JSON.stringify(run) + '\n');
@@ -128,7 +125,7 @@ const server = createServer(async (req, res) => {
       const catalog = await registry.models(url.searchParams.has('refresh'));
       return json(res, { ...catalog, judge: registry.defaultJudge ?? null, mock: MOCK, maxContestants: MAX_CONTESTANTS });
     }
-    if (req.method === 'GET' && url.pathname === '/api/leaderboard') return json(res, await leaderboard());
+    if (req.method === 'GET' && url.pathname === '/api/leaderboard') return json(res, leaderboard(await readRuns()));
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(await readFile(path.join(PUBLIC, 'index.html')));
     }
