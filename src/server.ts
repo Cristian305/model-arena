@@ -4,6 +4,7 @@ import path from 'node:path';
 import { contestantResults, runRound, type ArenaEvent, type RoundSpec } from './arena.ts';
 import { ROOT, contestantKey, loadConfig, type ArenaModel } from './config.ts';
 import { mockProvider } from './mock.ts';
+import { McpHub } from './mcp/hub.ts';
 import { Registry } from './providers/index.ts';
 import { CheckSchema, leaderboard, type ContestantResult } from './scoring.ts';
 
@@ -15,7 +16,12 @@ const MOCK = process.env.MOCK === '1';
 const MAX_CONTESTANTS = 4;
 
 // API keys come from the environment (or .env); never from the browser.
-const registry = new Registry(loadConfig(), MOCK ? mockProvider : null);
+const config = loadConfig();
+const registry = new Registry(config, MOCK ? mockProvider : null);
+// MCP servers run on this machine with your permissions, even in demo mode (the bundled demo server
+// is offline and harmless). Their tools are offered to models only when a round asks for them.
+const mcp = new McpHub(config.mcpServers, { cwd: ROOT });
+const mcpReady = mcp.start();
 
 interface Run {
   at: string;
@@ -50,7 +56,7 @@ async function body(req: IncomingMessage): Promise<unknown> {
 }
 
 async function parseRound(input: unknown): Promise<RoundSpec> {
-  const o = input as { prompt?: unknown; contestants?: unknown; judge?: unknown; reference?: unknown; check?: unknown };
+  const o = input as { prompt?: unknown; contestants?: unknown; judge?: unknown; reference?: unknown; check?: unknown; tools?: unknown };
   if (typeof o.prompt !== 'string' || !o.prompt.trim()) throw new Error('Write a prompt first.');
   if (!Array.isArray(o.contestants) || o.contestants.length < 1 || o.contestants.length > MAX_CONTESTANTS) {
     throw new Error(`Pick one to ${MAX_CONTESTANTS} models.`);
@@ -74,7 +80,14 @@ async function parseRound(input: unknown): Promise<RoundSpec> {
     if (!parsed.success) throw new Error('The automatic check needs a type (contains, exact, regex or number) and a value.');
     check = parsed.data;
   }
-  return { prompt: o.prompt.slice(0, 20_000), contestants, judge, reference, check };
+  let tools: Pick<RoundSpec, 'tools' | 'callTool'> = {};
+  if (o.tools === true) {
+    await mcpReady;
+    const available = mcp.tools();
+    if (!available.length) throw new Error('No MCP tools are available. Add a server under "mcpServers" in arena.config.json.');
+    tools = { tools: available, callTool: (name, args, signal) => mcp.call(name, args, signal) };
+  }
+  return { prompt: o.prompt.slice(0, 20_000), contestants, judge, reference, check, ...tools };
 }
 
 async function handleRound(req: IncomingMessage, res: ServerResponse) {
@@ -123,7 +136,8 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/round') return await handleRound(req, res);
     if (req.method === 'GET' && url.pathname === '/api/models') {
       const catalog = await registry.models(url.searchParams.has('refresh'));
-      return json(res, { ...catalog, judge: registry.defaultJudge ?? null, mock: MOCK, maxContestants: MAX_CONTESTANTS });
+      await mcpReady;
+      return json(res, { ...catalog, judge: registry.defaultJudge ?? null, mock: MOCK, maxContestants: MAX_CONTESTANTS, mcp: mcp.status() });
     }
     if (req.method === 'GET' && url.pathname === '/api/leaderboard') return json(res, leaderboard(await readRuns()));
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
@@ -146,4 +160,15 @@ server.listen(PORT, HOST, async () => {
     const count = models.filter((m) => m.provider === p.id).length;
     console.log(`  ${p.status === 'ready' ? '✓' : '·'} ${p.label.padEnd(22)} ${p.status === 'ready' ? `${count} model${count === 1 ? "" : "s"}` : p.status}${p.note ? `  (${p.note})` : ''}`);
   }
+  await mcpReady;
+  for (const s of mcp.status()) {
+    console.log(`  ${s.status === 'ready' ? '✓' : '·'} MCP ${s.label.padEnd(18)} ${s.status === 'ready' ? `${s.tools.length} tools: ${s.tools.join(', ')}` : `error: ${s.error}`}`);
+  }
 });
+
+// Stop local MCP server processes with the arena.
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(sig, () => {
+    void mcp.close().finally(() => process.exit(0));
+  });
+}

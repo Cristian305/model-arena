@@ -74,14 +74,46 @@ Open **Correctness** in the UI to go further:
 
 The leaderboard ranks models by average quality, and also shows average correctness, wins out of judged rounds, and checks passed. The weights and judge instructions live in `src/scoring.ts`.
 
+## Tools through MCP
+
+Models can use tools from any [Model Context Protocol](https://modelcontextprotocol.io) server. Tick **Give models MCP tools** and every contestant gets the same tools. Each tool call shows up live in that model's column, with its arguments, result and timing, and the stats show how many calls each model made. This shows not only which model answers best, but which one uses tools well: whether it calls the right tool, with the right arguments, without wasting calls.
+
+A small demo server ships with the arena and is on by default, so this works right after cloning. It has `calculator`, `current_time` and `word_count`, runs offline and touches nothing on your machine. Try *"What is (17 × 23)² / 4?"* with and without tools.
+
+Add servers under `mcpServers` in `arena.config.json`:
+
+```jsonc
+"mcpServers": [
+  // A local server started as a command (stdio). It runs from the repo folder.
+  { "id": "demo", "label": "Demo tools", "command": "node", "args": ["src/mcp/demo-server.ts"] },
+  { "id": "files", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "./sandbox"] },
+
+  // A remote server (streamable HTTP). ${VAR} reads from your environment, so tokens stay out of the file.
+  { "id": "remote", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ${REMOTE_MCP_TOKEN}" } }
+]
+```
+
+How it works:
+
+- At startup the arena connects to each server and lists its tools. The terminal and the UI show which servers are ready, or why one failed.
+- Tool names are prefixed with the server id (`demo__calculator`), so two servers can't clash.
+- Each provider gets the tools in its own format: Anthropic `tools` with `tool_use` / `tool_result` blocks, or OpenAI-style `function` tools with `tool_calls` for everything else. The arena runs the loop: the model asks for tools, the arena calls them through MCP, sends the results back, and the model continues. Calls made in the same step run in parallel.
+- A model gets at most 8 rounds of tool calls before it has to answer, so a looping model can't run up a bill.
+- Token usage and cost add up across all steps. The judge scores the final answer.
+
+**Be careful what you connect.** Local MCP servers run with your permissions, and the models decide which tools to call and with what arguments. Only connect servers whose tools you'd be happy for any of these models to use. A local server gets only a minimal environment (PATH, HOME and so on) plus anything you list in its `env`. Your model API keys aren't passed to it.
+
 ## How it works
 
 ```
 src/
   server.ts            node:http server: serves the page, streams rounds as server-sent events, appends results to data/runs.jsonl
-  arena.ts             runs contestants in parallel, times the first token, blinds the answers and asks the judge
+  arena.ts             runs contestants in parallel (with the tool loop), times the first token, blinds the answers and asks the judge
   config.ts            config schema (zod), pricing maths
   scoring.ts           judge rubric and weights, automatic checks, leaderboard maths
+  mcp/
+    hub.ts             connects to MCP servers, lists their tools, calls them
+    demo-server.ts     the bundled offline demo server (calculator, time, word count)
   providers/
     types.ts           the Provider interface: stream(), judge(), listModels()
     anthropic.ts       Anthropic SDK; the judge uses structured outputs

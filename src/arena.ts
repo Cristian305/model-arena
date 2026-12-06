@@ -1,5 +1,5 @@
-import { contestantKey, costUSD, type ArenaModel } from './config.ts';
-import type { Provider } from './providers/types.ts';
+import { contestantKey, costUSD, type ArenaModel, type Usage } from './config.ts';
+import type { CallResult, Provider, ToolResult, ToolSpec, Turn } from './providers/types.ts';
 import { VerdictSchema, judgeSystemPrompt, overall, runCheck, type Check, type CheckResult, type JudgeVerdict, type ScoredAnswer } from './scoring.ts';
 
 export interface Contestant {
@@ -20,7 +20,11 @@ export type ArenaEvent =
       outputTokens: number | null;
       costUSD: number | null;
       stopReason: string | null;
+      toolCalls: number;
+      toolErrors: number;
     }
+  | { type: 'tool_call'; slot: number; id: string; name: string; args: Record<string, unknown> }
+  | { type: 'tool_result'; slot: number; id: string; name: string; ok: boolean; ms: number; preview: string }
   | { type: 'check'; slot: number; pass: boolean; detail: string }
   | { type: 'error'; slot: number; message: string }
   | { type: 'judging'; judge: string }
@@ -33,6 +37,7 @@ export interface Answer {
   text: string;
   ok: boolean;
   check?: CheckResult;
+  toolCalls: number;
 }
 
 export type Verdict = Omit<JudgeVerdict, 'scores'> & { scores: ScoredAnswer[]; labels: Record<string, string> };
@@ -45,6 +50,9 @@ export interface RoundSpec {
   reference?: string;
   /** An automatic pass/fail check run on every answer. */
   check?: Check;
+  /** Tools (from MCP servers) every contestant may call, and how to run them. */
+  tools?: ToolSpec[];
+  callTool?: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ content: string; isError: boolean }>;
 }
 
 export interface RoundResult {
@@ -56,31 +64,84 @@ export type ClientFor = (providerId: string) => Provider;
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** Runs one contestant, streaming text out as it arrives and timing the first answer token. */
+/** Most tool rounds a model gets before it must answer. Stops runaway loops from burning credit. */
+export const MAX_TOOL_STEPS = 8;
+
+function addUsage(a: Usage | null, b: Usage | null): Usage | null {
+  if (!a || !b) return a ?? b;
+  return { input: a.input + b.input, output: a.output + b.output, cacheRead: (a.cacheRead ?? 0) + (b.cacheRead ?? 0), cacheWrite: (a.cacheWrite ?? 0) + (b.cacheWrite ?? 0) };
+}
+
+const preview = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/**
+ * Runs one contestant, streaming text out as it arrives and timing the first answer token. With
+ * tools, the model can call them over several steps; each call and result is streamed as an event.
+ */
 async function runOne(clientFor: ClientFor, spec: RoundSpec, c: Contestant, slot: number, emit: (e: ArenaEvent) => void, signal?: AbortSignal): Promise<Answer> {
   const key = contestantKey(c.model.id, c.effort);
   emit({ type: 'start', slot, key });
   const started = performance.now();
   let ttft: number | null = null;
   let text = '';
+  let usage: Usage | null = null;
+  let usageKnown = true;
+  let toolCalls = 0;
+  let toolErrors = 0;
+  const tools = spec.callTool ? spec.tools : undefined;
+  const turns: Turn[] = [];
   try {
-    const result = await clientFor(c.model.provider).stream({ model: c.model.model, prompt: spec.prompt, effort: c.effort, signal }, (t) => {
-      ttft ??= performance.now() - started;
-      text += t;
-      emit({ type: 'delta', slot, text: t });
-    });
+    let result: CallResult;
+    for (let step = 0; ; step++) {
+      if (step > 0 && text && !text.endsWith('\n')) {
+        text += '\n\n';
+        emit({ type: 'delta', slot, text: '\n\n' });
+      }
+      result = await clientFor(c.model.provider).stream({ model: c.model.model, prompt: spec.prompt, effort: c.effort, turns, tools, signal }, (t) => {
+        ttft ??= performance.now() - started;
+        text += t;
+        emit({ type: 'delta', slot, text: t });
+      });
+      usage = addUsage(usage, result.usage);
+      if (!result.usage) usageKnown = false;
+      const calls = result.toolCalls ?? [];
+      if (!calls.length || !spec.callTool || !result.assistant || signal?.aborted) break;
+      if (step >= MAX_TOOL_STEPS) {
+        const note = `[Stopped: still calling tools after ${MAX_TOOL_STEPS} rounds]`;
+        text += `\n\n${note}`;
+        emit({ type: 'delta', slot, text: `\n\n${note}` });
+        break;
+      }
+      turns.push(result.assistant);
+      // Run this step's calls in parallel; the model asked for them together.
+      const results = await Promise.all(
+        calls.map(async (call): Promise<ToolResult> => {
+          emit({ type: 'tool_call', slot, id: call.id, name: call.name, args: call.args });
+          const t0 = performance.now();
+          const out = await spec.callTool!(call.name, call.args, signal);
+          toolCalls++;
+          if (out.isError) toolErrors++;
+          emit({ type: 'tool_result', slot, id: call.id, name: call.name, ok: !out.isError, ms: Math.round(performance.now() - t0), preview: preview(out.content) });
+          return { id: call.id, name: call.name, content: out.content, isError: out.isError };
+        }),
+      );
+      turns.push({ role: 'tool', results });
+    }
     if (result.refusal) emit({ type: 'delta', slot, text: `\n\n[Declined: ${result.refusal}]` });
+    const reported = usageKnown ? usage : null;
     emit({
       type: 'done',
       slot,
       ttftMs: ttft === null ? null : Math.round(ttft),
       totalMs: Math.round(performance.now() - started),
-      inputTokens: result.usage?.input ?? null,
-      outputTokens: result.usage?.output ?? null,
-      costUSD: result.usage ? costUSD(c.model, result.usage) : null,
+      inputTokens: reported?.input ?? null,
+      outputTokens: reported?.output ?? null,
+      costUSD: reported ? costUSD(c.model, reported) : null,
       stopReason: result.stopReason,
+      toolCalls,
+      toolErrors,
     });
-    const answer: Answer = { slot, key, text, ok: !result.refusal && text.length > 0 };
+    const answer: Answer = { slot, key, text, ok: !result.refusal && text.trim().length > 0, toolCalls };
     if (spec.check) {
       answer.check = answer.ok ? runCheck(spec.check, text) : { pass: false, detail: 'no answer' };
       emit({ type: 'check', slot, ...answer.check });
@@ -88,7 +149,7 @@ async function runOne(clientFor: ClientFor, spec: RoundSpec, c: Contestant, slot
     return answer;
   } catch (err) {
     emit({ type: 'error', slot, message: message(err) });
-    const answer: Answer = { slot, key, text, ok: false };
+    const answer: Answer = { slot, key, text, ok: false, toolCalls };
     if (spec.check) answer.check = { pass: false, detail: 'no answer' };
     return answer;
   }
@@ -149,6 +210,6 @@ export function contestantResults(result: RoundResult) {
   if (result.verdict) for (const s of result.verdict.scores) byKey.set(result.verdict.labels[s.label], s);
   return result.answers.map((a) => {
     const s = byKey.get(a.key);
-    return { key: a.key, overall: s?.overall ?? null, correctness: s?.correctness ?? null, check: a.check ? a.check.pass : null };
+    return { key: a.key, overall: s?.overall ?? null, correctness: s?.correctness ?? null, check: a.check ? a.check.pass : null, toolCalls: a.toolCalls };
   });
 }

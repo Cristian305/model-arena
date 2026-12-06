@@ -19,6 +19,7 @@ Pull requests should keep both of those passing and add a test for new behaviour
 **If it needs its own API style**, implement the `Provider` interface in `src/providers/types.ts`:
 
 - `stream(req, onText)` sends the prompt, calls `onText` with each piece of answer text (not reasoning or thinking text), and returns token usage, the stop reason, and a `refusal` message if the model declined.
+  - For tool use, it sends `req.tools` in the provider's format and replays `req.turns` (earlier assistant tool calls and their results). When the model asks for tools, it returns `toolCalls` plus the `assistant` turn to append. Put anything the provider needs back unchanged (such as thinking blocks) in `assistant.raw`. The arena runs the loop; adapters only translate.
 - `judge(req)` returns a value matching `req.schema` (a zod schema). Use the provider's structured-output feature if it has one; otherwise ask for JSON and validate it, as `openai.ts` does.
 - `listModels()` (optional) returns the models the account can use, for `"discover": true`.
 

@@ -1,18 +1,54 @@
 import type { z } from 'zod';
 import type { Usage } from '../config.ts';
 
+/** A tool the model may call, described by a JSON Schema for its arguments. */
+export interface ToolSpec {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface ToolResult {
+  id: string;
+  name: string;
+  content: string;
+  isError: boolean;
+}
+
+/**
+ * The turns after the first user prompt in a tool-using conversation, in a provider-neutral form.
+ * `raw` carries the provider's own copy of an assistant turn (e.g. Anthropic thinking blocks) so it
+ * can be sent back unchanged.
+ */
+export type Turn =
+  | { role: 'assistant'; text: string; toolCalls: ToolCall[]; raw?: unknown }
+  | { role: 'tool'; results: ToolResult[] };
+
 export interface CallResult {
   /** null when the provider didn't report token usage. */
   usage: Usage | null;
   stopReason: string | null;
   /** Set when the model declined to answer. */
   refusal?: string;
+  /** Tools the model wants to call before it can finish. */
+  toolCalls?: ToolCall[];
+  /** The assistant turn to append to the conversation when continuing after tool calls. */
+  assistant?: Extract<Turn, { role: 'assistant' }>;
 }
 
 export interface StreamRequest {
   model: string;
   prompt: string;
   effort: string | null;
+  /** Earlier assistant and tool turns, when continuing a tool-using conversation. */
+  turns?: Turn[];
+  tools?: ToolSpec[];
   signal?: AbortSignal;
 }
 
