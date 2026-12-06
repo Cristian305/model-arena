@@ -1,5 +1,10 @@
 # Model Arena
 
+[![Tests](https://github.com/Cristian305/model-arena/actions/workflows/test.yml/badge.svg)](https://github.com/Cristian305/model-arena/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
+![Model Arena running a round: three models answer side by side with timing, token and cost stats, the blind judge's scores, and the leaderboard](docs/screenshot.png)
+
 Send one prompt to up to four models at once, from any mix of providers, and compare them side by side. Answers stream in live with time to first token, total time, tokens, speed and cost. A blind judge (any model you pick) then scores the answers without knowing which model wrote which, and a leaderboard tracks wins across rounds.
 
 Works with **Anthropic, OpenAI, Google Gemini, xAI, Mistral, DeepSeek, Groq, OpenRouter, Ollama, LM Studio**, and anything else that speaks the OpenAI Chat Completions API (vLLM, llama.cpp server, Together, Fireworks, LiteLLM…). You can also pit the same model against itself at different reasoning-effort levels.
@@ -11,7 +16,7 @@ Open source under the MIT license. No accounts, no database, no telemetry: it ru
 Needs Node 23.6 or later (TypeScript runs directly, no build step).
 
 ```bash
-git clone <this repo> && cd model-arena
+git clone https://github.com/Cristian305/model-arena.git && cd model-arena
 npm install
 npm run demo          # try the UI with no keys and no spend: http://localhost:5180
 ```

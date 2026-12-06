@@ -32,5 +32,13 @@
     "ollama",
     "openrouter",
     "comparison"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cristian305/model-arena.git"
+  },
+  "homepage": "https://github.com/Cristian305/model-arena#readme",
+  "bugs": {
+    "url": "https://github.com/Cristian305/model-arena/issues"
+  }
 }
