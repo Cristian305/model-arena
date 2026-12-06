@@ -37,7 +37,15 @@ export const mockProvider: Provider = {
     const value = {
       winner: labels[0],
       summary: 'Demo verdict: in demo mode the judge is not called.',
-      scores: labels.map((label, i) => ({ label, score: 7 - i, reason: 'Demo score.' })),
+      scores: labels.map((label, i) => ({
+        label,
+        correctness: 8 - i,
+        completeness: 7 - i,
+        instructions: 9 - i,
+        clarity: 7,
+        issues: i === 0 ? [] : ['Demo issue: in demo mode nothing is really checked.'],
+        reason: 'Demo score.',
+      })),
     };
     return { value: req.schema.parse(value), usage: { input: 0, output: 0 } };
   },
