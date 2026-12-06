@@ -1,0 +1,46 @@
+{
+  "name": "Sample",
+  "description": "A small mixed suite: arithmetic, facts, format and instruction following. Edit the models to compare your own.",
+  "models": ["anthropic/claude-haiku-5-5#medium", "anthropic/claude-sonnet-5-5#high"],
+  "judge": "anthropic/claude-opus-5-5",
+  "concurrency": 2,
+  "cases": [
+    {
+      "id": "arithmetic-word-problem",
+      "prompt": "A shop sells pens at $1.25 each and notebooks at $3.40 each. Maria buys 7 pens and 4 notebooks and pays with a $50 bill. How much change does she get? End with the number only.",
+      "reference": "7 × 1.25 = 8.75; 4 × 3.40 = 13.60; total 22.35; change 50 − 22.35 = 27.65.",
+      "check": { "type": "number", "value": "27.65", "tolerance": 0.001 },
+      "tags": ["math"]
+    },
+    {
+      "id": "capital-of-australia",
+      "prompt": "What is the capital city of Australia? Answer in one sentence.",
+      "check": { "type": "contains", "value": "Canberra" },
+      "tags": ["facts"]
+    },
+    {
+      "id": "json-only",
+      "prompt": "Return a JSON object with keys \"name\" (string) and \"year\" (number) for the first person to walk on the Moon. Output only the JSON, no code fence and no other text.",
+      "check": { "type": "regex", "value": "^\\s*\\{[\\s\\S]*\"name\"\\s*:\\s*\"Neil Armstrong\"[\\s\\S]*\"year\"\\s*:\\s*1969[\\s\\S]*\\}\\s*$" },
+      "tags": ["format"]
+    },
+    {
+      "id": "exact-one-word",
+      "prompt": "Reply with exactly one word, the opposite of \"ancient\".",
+      "check": { "type": "regex", "value": "^\\s*(modern|new|recent|young)[.!]?\\s*$" },
+      "tags": ["instructions"]
+    },
+    {
+      "id": "trick-question",
+      "prompt": "How many times does the letter r appear in the word \"strawberry\"? End with the number only.",
+      "check": { "type": "number", "value": "3" },
+      "tags": ["reasoning"]
+    },
+    {
+      "id": "explain-recursion",
+      "prompt": "Explain recursion to a beginner programmer in at most 80 words, with one tiny example.",
+      "reference": "Recursion is when a function solves a problem by calling itself on a smaller version of the same problem, with a base case that stops it. Example: factorial(n) = 1 if n <= 1, else n * factorial(n - 1).",
+      "tags": ["explanation"]
+    }
+  ]
+}

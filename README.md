@@ -103,6 +103,45 @@ How it works:
 
 **Be careful what you connect.** Local MCP servers run with your permissions, and the models decide which tools to call and with what arguments. Only connect servers whose tools you'd be happy for any of these models to use. A local server gets only a minimal environment (PATH, HOME and so on) plus anything you list in its `env`. Your model API keys aren't passed to it.
 
+## Eval harness
+
+The UI is for one prompt at a time. The harness runs a whole suite of test cases against a set of models from the command line, scores them the same way the UI does (automatic checks, blind rubric judge, optional MCP tools), and writes a report.
+
+```bash
+npm run eval:demo                                   # the sample suite in demo mode: no keys, no spend
+npm run eval -- evals/sample.json                   # for real
+npm run eval -- evals/tools.json                    # tool use through MCP
+npm run eval -- evals/sample.json --models openai/gpt-x,anthropic/claude-sonnet-5-5#high --judge none --repeat 3
+```
+
+A suite is a JSON file:
+
+```jsonc
+{
+  "name": "Sample",
+  "models": ["anthropic/claude-haiku-5-5#medium", "openai/some-model"],  // "provider/model" or "provider/model#effort"
+  "judge": "anthropic/claude-opus-5-5",   // or null for checks only; omit to use the config's default
+  "tools": false,                          // offer MCP tools to every model
+  "repeat": 1,                             // run each case n times, to see how consistent models are
+  "concurrency": 2,                        // cases at once (each case runs its models in parallel)
+  "cases": [
+    {
+      "id": "arithmetic",
+      "prompt": "... End with the number only.",
+      "check": { "type": "number", "value": "27.65", "tolerance": 0.001 },  // contains | exact | regex | number
+      "reference": "optional known-good answer for the judge"
+    }
+  ]
+}
+```
+
+Output:
+
+- A progress line per case (✓/✗ per model), then a summary table: check pass rate, average quality and correctness, judge wins, average time, cost, tool calls and errors.
+- `reports/<suite>-<time>.md` (summary, a case-by-model grid, and every failure with the judge's issues and a snippet of the answer) and a `.json` file with every result for your own analysis.
+
+Options: `--models`, `--judge <id|none>`, `--tools` / `--no-tools`, `--repeat`, `--concurrency`, `--out <dir>`, and `--min-pass <0–1>`. With `--min-pass 0.9` the command exits with code 1 if any model passes fewer than 90% of its checks, so a suite can guard a prompt or model change in CI. Exit code 2 means a bad suite, config or model id.
+
 ## How it works
 
 ```
@@ -114,6 +153,12 @@ src/
   mcp/
     hub.ts             connects to MCP servers, lists their tools, calls them
     demo-server.ts     the bundled offline demo server (calculator, time, word count)
+  harness/
+    suite.ts           eval suite format (zod)
+    run.ts             runs a suite through runRound() and summarises per model
+    report.ts          terminal table, Markdown and JSON reports
+    cli.ts             `npm run eval`
+evals/                 sample suites
   providers/
     types.ts           the Provider interface: stream(), judge(), listModels()
     anthropic.ts       Anthropic SDK; the judge uses structured outputs

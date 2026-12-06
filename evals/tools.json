@@ -1,0 +1,27 @@
+{
+  "name": "Tool use",
+  "description": "Cases where the bundled MCP demo tools (calculator, word_count) help. Compares how well models use tools, not just whether they answer.",
+  "models": ["anthropic/claude-haiku-5-5#medium", "anthropic/claude-sonnet-5-5#high"],
+  "judge": null,
+  "tools": true,
+  "cases": [
+    {
+      "id": "big-multiplication",
+      "prompt": "What is 48271 × 93847? Use a tool if one helps. End with the number only, no separators.",
+      "check": { "type": "number", "value": "4530088537" },
+      "tags": ["math"]
+    },
+    {
+      "id": "nested-expression",
+      "prompt": "Compute ((17 * 23) ^ 2) / 4 - 1000. End with the number only.",
+      "check": { "type": "number", "value": "37220.25", "tolerance": 0.001 },
+      "tags": ["math"]
+    },
+    {
+      "id": "count-words",
+      "prompt": "How many words are in this sentence: \"The quick brown fox jumps over the lazy dog near the quiet river bank\"? End with the number only.",
+      "check": { "type": "number", "value": "14" },
+      "tags": ["counting"]
+    }
+  ]
+}
