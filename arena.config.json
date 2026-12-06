@@ -84,5 +84,13 @@
       "discover": true,
       "defaultPrice": { "input": 0, "output": 0 }
     }
+  ],
+  "mcpServers": [
+    {
+      "id": "demo",
+      "label": "Demo tools",
+      "command": "node",
+      "args": ["src/mcp/demo-server.ts"]
+    }
   ]
 }

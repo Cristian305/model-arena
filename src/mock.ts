@@ -22,6 +22,16 @@ export const mockProvider: Provider = {
   async stream(req, onText) {
     const s = speed(req.model);
     await sleep(s.ttft, req.signal);
+    // With tools and nothing called yet, make one call so demo mode shows tool use too.
+    const tool = req.tools?.find((t) => t.name.endsWith('calculator')) ?? req.tools?.[0];
+    if (tool && !req.turns?.length) {
+      const intro = 'Demo: checking with a tool first.';
+      onText(intro);
+      const call = { id: 'demo_call_1', name: tool.name, args: tool.name.endsWith('calculator') ? { expression: '(17 * 23) ^ 2 / 4' } : {} };
+      return { usage: { input: Math.ceil(req.prompt.length / 4), output: 12 }, stopReason: 'tool_use', toolCalls: [call], assistant: { role: 'assistant', text: intro, toolCalls: [call] } };
+    }
+    const lastTool = req.turns?.at(-1);
+    if (lastTool?.role === 'tool') onText(`The tool returned ${lastTool.results.map((r) => r.content).join(', ')}. `);
     const words = `Demo answer from ${req.model}${req.effort ? ` at ${req.effort} effort` : ''}. In demo mode no API call is made, so this text only shows how answers stream in side by side. Run without MOCK=1 to send "${req.prompt.slice(0, 60)}" to the real model.`.split(' ');
     for (const w of words) {
       if (req.signal?.aborted) break;

@@ -120,6 +120,8 @@ export interface ContestantResult {
   overall: number | null;
   correctness: number | null;
   check: boolean | null;
+  /** Tool calls the contestant made, when the round gave it tools. */
+  toolCalls?: number;
 }
 
 export interface Round {

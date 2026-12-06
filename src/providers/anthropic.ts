@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import type { Usage } from '../config.ts';
-import { ProviderError, type CallResult, type DiscoveredModel, type JudgeRequest, type Provider, type StreamRequest } from './types.ts';
+import { ProviderError, type CallResult, type DiscoveredModel, type JudgeRequest, type Provider, type StreamRequest, type ToolCall, type ToolSpec, type Turn } from './types.ts';
 
 type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -19,6 +19,49 @@ function describe(err: unknown, label: string, keyEnv?: string): Error {
   return err instanceof Error ? err : new Error(String(err));
 }
 
+export function toAnthropicTools(tools: ToolSpec[]): Anthropic.Tool[] {
+  return tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    input_schema: { ...t.inputSchema, type: 'object' } as Anthropic.Tool.InputSchema,
+  }));
+}
+
+/**
+ * Converts the response's content blocks back into request blocks. Thinking blocks must be passed
+ * back unchanged (with their signatures) when continuing after a tool call.
+ */
+function toParams(content: Anthropic.ContentBlock[]): Anthropic.ContentBlockParam[] {
+  const out: Anthropic.ContentBlockParam[] = [];
+  for (const b of content) {
+    if (b.type === 'text') out.push({ type: 'text', text: b.text });
+    else if (b.type === 'thinking') out.push({ type: 'thinking', thinking: b.thinking, signature: b.signature });
+    else if (b.type === 'redacted_thinking') out.push({ type: 'redacted_thinking', data: b.data });
+    else if (b.type === 'tool_use') out.push({ type: 'tool_use', id: b.id, name: b.name, input: b.input });
+  }
+  return out;
+}
+
+/** The conversation: the user's prompt, then any assistant and tool turns from earlier steps. */
+export function toAnthropicMessages(prompt: string, turns: Turn[] = []): Anthropic.MessageParam[] {
+  const messages: Anthropic.MessageParam[] = [{ role: 'user', content: prompt }];
+  for (const t of turns) {
+    if (t.role === 'assistant') {
+      const content = (t.raw as Anthropic.ContentBlockParam[] | undefined) ?? [
+        ...(t.text ? [{ type: 'text' as const, text: t.text }] : []),
+        ...t.toolCalls.map((c) => ({ type: 'tool_use' as const, id: c.id, name: c.name, input: c.args })),
+      ];
+      messages.push({ role: 'assistant', content });
+    } else {
+      messages.push({
+        role: 'user',
+        content: t.results.map((r) => ({ type: 'tool_result' as const, tool_use_id: r.id, content: r.content, is_error: r.isError })),
+      });
+    }
+  }
+  return messages;
+}
+
 export function anthropicProvider(opts: { label: string; apiKey?: string; apiKeyEnv?: string; baseURL?: string }): Provider {
   // With no key given, the SDK falls back to ANTHROPIC_API_KEY or an `ant auth login` profile.
   const client = new Anthropic({ ...(opts.apiKey ? { apiKey: opts.apiKey } : {}), ...(opts.baseURL ? { baseURL: opts.baseURL } : {}) });
@@ -33,7 +76,8 @@ export function anthropicProvider(opts: { label: string; apiKey?: string; apiKey
             model: req.model,
             max_tokens: 64000,
             ...(req.effort ? { output_config: { effort: req.effort as Effort } } : {}),
-            messages: [{ role: 'user', content: req.prompt }],
+            ...(req.tools?.length ? { tools: toAnthropicTools(req.tools) } : {}),
+            messages: toAnthropicMessages(req.prompt, req.turns),
           },
           { signal: req.signal },
         );
@@ -42,7 +86,15 @@ export function anthropicProvider(opts: { label: string; apiKey?: string; apiKey
         }
         const final = await stream.finalMessage();
         const refusal = final.stop_reason === 'refusal' ? (final.stop_details?.explanation ?? 'The model declined this prompt.') : undefined;
-        return { usage: usageOf(final.usage), stopReason: final.stop_reason, refusal };
+        const toolCalls: ToolCall[] = final.content.flatMap((b) => (b.type === 'tool_use' ? [{ id: b.id, name: b.name, args: (b.input ?? {}) as Record<string, unknown> }] : []));
+        const text = final.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
+        return {
+          usage: usageOf(final.usage),
+          stopReason: final.stop_reason,
+          refusal,
+          toolCalls,
+          assistant: toolCalls.length ? { role: 'assistant', text, toolCalls, raw: toParams(final.content) } : undefined,
+        };
       } catch (err) {
         throw describe(err, opts.label, opts.apiKeyEnv);
       }

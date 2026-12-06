@@ -1,14 +1,20 @@
 import { z } from 'zod';
 import type { Usage } from '../config.ts';
-import { ProviderError, type CallResult, type DiscoveredModel, type JudgeRequest, type Provider, type StreamRequest } from './types.ts';
+import { ProviderError, type CallResult, type DiscoveredModel, type JudgeRequest, type Provider, type StreamRequest, type ToolCall, type ToolSpec, type Turn } from './types.ts';
 
 /*
   Any OpenAI-compatible Chat Completions API: OpenAI, Google Gemini, xAI, Mistral, DeepSeek, Groq,
   OpenRouter, Together, Ollama, LM Studio, vLLM, llama.cpp server and more. Plain fetch, no SDK.
 */
 
+interface ToolCallDelta {
+  index?: number;
+  id?: string;
+  function?: { name?: string; arguments?: string };
+}
+
 interface ChatChunk {
-  choices?: { delta?: { content?: string | null; refusal?: string | null }; finish_reason?: string | null }[];
+  choices?: { delta?: { content?: string | null; refusal?: string | null; tool_calls?: ToolCallDelta[] | null }; finish_reason?: string | null }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number } | null;
   error?: { message?: string };
 }
@@ -45,6 +51,60 @@ export function extractJSON(text: string): unknown {
   const end = src.lastIndexOf('}');
   if (start < 0 || end <= start) throw new Error('no JSON object in reply');
   return JSON.parse(src.slice(start, end + 1));
+}
+
+export function toOpenAITools(tools: ToolSpec[]) {
+  return tools.map((t) => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
+}
+
+/** The conversation in Chat Completions form: the prompt, then assistant tool calls and their results. */
+export function toOpenAIMessages(prompt: string, turns: Turn[] = []): Record<string, unknown>[] {
+  const messages: Record<string, unknown>[] = [{ role: 'user', content: prompt }];
+  for (const t of turns) {
+    if (t.role === 'assistant') {
+      messages.push({
+        role: 'assistant',
+        content: t.text || null,
+        ...(t.toolCalls.length
+          ? { tool_calls: t.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })) }
+          : {}),
+      });
+    } else {
+      for (const r of t.results) messages.push({ role: 'tool', tool_call_id: r.id, content: r.isError ? `Error: ${r.content}` : r.content });
+    }
+  }
+  return messages;
+}
+
+/** Tool calls arrive in pieces across chunks, keyed by index; this joins them back up. */
+export class ToolCallAssembler {
+  private parts = new Map<number, { id?: string; name: string; args: string }>();
+
+  add(deltas: ToolCallDelta[]) {
+    for (const [i, d] of deltas.entries()) {
+      const index = d.index ?? i;
+      const p = this.parts.get(index) ?? { name: '', args: '' };
+      if (d.id) p.id = d.id;
+      if (d.function?.name) p.name += d.function.name;
+      if (d.function?.arguments) p.args += d.function.arguments;
+      this.parts.set(index, p);
+    }
+  }
+
+  calls(): ToolCall[] {
+    return [...this.parts.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([index, p]) => {
+        let args: Record<string, unknown> = {};
+        try {
+          const parsed = p.args.trim() ? JSON.parse(p.args) : {};
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed;
+        } catch {
+          // Leave args empty; the tool will report what's missing and the model can retry.
+        }
+        return { id: p.id ?? `call_${index}`, name: p.name, args };
+      });
+  }
 }
 
 export function openaiProvider(opts: { label: string; baseURL: string; apiKey?: string; apiKeyEnv?: string }): Provider {
@@ -87,13 +147,16 @@ export function openaiProvider(opts: { label: string; baseURL: string; apiKey?: 
           stream: true,
           stream_options: { include_usage: true },
           ...(req.effort ? { reasoning_effort: req.effort } : {}),
-          messages: [{ role: 'user', content: req.prompt }],
+          ...(req.tools?.length ? { tools: toOpenAITools(req.tools) } : {}),
+          messages: toOpenAIMessages(req.prompt, req.turns),
         }),
       });
       if (!res.body) throw new ProviderError(`${opts.label}: empty response`);
       let usage: Usage | null = null;
       let stopReason: string | null = null;
       let refusal = '';
+      let text = '';
+      const assembler = new ToolCallAssembler();
       for await (const data of sseData(res.body)) {
         let chunk: ChatChunk;
         try {
@@ -103,12 +166,23 @@ export function openaiProvider(opts: { label: string; baseURL: string; apiKey?: 
         }
         if (chunk.error) throw new ProviderError(`${opts.label}: ${chunk.error.message ?? 'stream error'}`);
         const choice = chunk.choices?.[0];
-        if (choice?.delta?.content) onText(choice.delta.content);
+        if (choice?.delta?.content) {
+          text += choice.delta.content;
+          onText(choice.delta.content);
+        }
         if (choice?.delta?.refusal) refusal += choice.delta.refusal;
+        if (choice?.delta?.tool_calls) assembler.add(choice.delta.tool_calls);
         if (choice?.finish_reason) stopReason = choice.finish_reason;
         usage = usageOf(chunk.usage) ?? usage;
       }
-      return { usage, stopReason, refusal: refusal || (stopReason === 'content_filter' ? 'Blocked by the provider\'s content filter.' : undefined) };
+      const toolCalls = assembler.calls().filter((c) => c.name);
+      return {
+        usage,
+        stopReason,
+        refusal: refusal || (stopReason === 'content_filter' ? 'Blocked by the provider\'s content filter.' : undefined),
+        toolCalls,
+        assistant: toolCalls.length ? { role: 'assistant', text, toolCalls } : undefined,
+      };
     },
 
     async judge<T>(req: JudgeRequest<T>) {

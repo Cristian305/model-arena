@@ -42,13 +42,31 @@ const ProviderSchema = z.object({
   models: z.array(ModelSchema).default([]),
 });
 
+/** An MCP server whose tools models can use: a local command (stdio) or a remote URL (streamable HTTP). */
+const McpServerSchema = z
+  .object({
+    id: z.string().regex(/^[a-zA-Z0-9_-]+$/, 'MCP server ids are letters, digits, dashes and underscores'),
+    label: z.string().optional(),
+    command: z.string().optional(),
+    args: z.array(z.string()).default([]),
+    /** Extra environment for a local server. Values may use ${VAR} to read from your environment. */
+    env: z.record(z.string(), z.string()).optional(),
+    url: z.string().optional(),
+    /** HTTP headers for a remote server, e.g. { "Authorization": "Bearer ${MY_TOKEN}" }. */
+    headers: z.record(z.string(), z.string()).optional(),
+    enabled: z.boolean().default(true),
+  })
+  .refine((s) => Boolean(s.command) !== Boolean(s.url), { message: 'give either "command" (local server) or "url" (remote server)' });
+
 const ConfigSchema = z.object({
   /** Default judge, as "provider/model". The UI can pick another. */
   judge: z.string().optional(),
   providers: z.array(ProviderSchema).min(1),
+  mcpServers: z.array(McpServerSchema).default([]),
 });
 
 export type ProviderConfig = z.infer<typeof ProviderSchema>;
+export type McpServerConfig = z.infer<typeof McpServerSchema>;
 export type Config = z.infer<typeof ConfigSchema>;
 
 /** A model the arena can run, after merging config and discovery. `id` is "provider/model". */

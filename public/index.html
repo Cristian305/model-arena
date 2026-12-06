@@ -55,6 +55,11 @@
   .checkrow { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
   .checkrow input { flex:1 1 200px; min-width:0; background:#0d1320; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:5px 8px; font:inherit; font-size:13px; }
   .board .num { font-variant-numeric:tabular-nums; }
+  .toolcall { white-space:normal; margin:8px 0; padding:6px 9px; border:1px solid var(--line); border-left:3px solid var(--dim); border-radius:8px; background:#0d1320; font-size:13px; }
+  .toolcall.ok { border-left-color:var(--good); }
+  .toolcall.bad { border-left-color:var(--bad); }
+  .toolcall code { font:12px ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--dim); overflow-wrap:anywhere; }
+  .toolout { margin-top:4px; font:12px ui-monospace, SFMono-Regular, Menlo, monospace; white-space:pre-wrap; color:var(--text); max-height:120px; overflow:auto; }
   @keyframes blink { 50% { opacity:0; } }
   .verdict, .board { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
   .verdict { display:none; }
@@ -108,6 +113,10 @@
       <select id="judge" aria-describedby="judgehelp"></select>
       <span class="tag" id="judgehelp">scores correctness, completeness, instructions and clarity without seeing which model wrote each answer</span>
       <div class="actions"><span class="tag" id="total"></span><button id="go">Run round</button></div>
+    </div>
+    <div class="row">
+      <label class="tag"><input type="checkbox" id="useTools" /> Give models MCP tools</label>
+      <span class="tag" id="toolsInfo"></span>
     </div>
     <div class="providers" id="providers"></div>
   </section>
@@ -174,6 +183,13 @@ async function init(refresh = false) {
   $('providers').innerHTML = data.providers.map((p) => `<span class="prov ${p.status === 'ready' ? 'ready' : ''}" title="${esc(p.note ?? '')}">${esc(p.label)}: ${p.status === 'ready' ? `${((n) => `${n} model${n === 1 ? "" : "s"}`)(MODELS.filter((m) => m.provider === p.id).length)}` : p.status === 'no-key' ? `set ${esc(p.apiKeyEnv)}` : 'not running'}</span>`).join('') +
     ` <button class="x" id="refresh" title="Ask providers for their model lists again">↻ refresh</button>`;
   $('refresh').onclick = () => init(true);
+  const servers = data.mcp ?? [];
+  const ready = servers.filter((s) => s.status === 'ready');
+  const toolCount = ready.reduce((n, s) => n + s.tools.length, 0);
+  $('useTools').disabled = !toolCount;
+  $('toolsInfo').innerHTML = !servers.length
+    ? 'No MCP servers configured (see "mcpServers" in arena.config.json)'
+    : servers.map((s) => s.status === 'ready' ? `${esc(s.label)}: ${s.tools.map(esc).join(', ')}` : `<span class="err" title="${esc(s.error ?? '')}">${esc(s.label)}: failed to start</span>`).join(' · ');
   $('judge').innerHTML = modelOptions(byId(data.judge) ? data.judge : (MODELS[0]?.id ?? ''), true);
   $('picks').innerHTML = '';
   if (!MODELS.length) {
@@ -214,7 +230,7 @@ function scorePanel(sc) {
 function chips(d) {
   const ms = (v) => (v == null ? '—' : v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`);
   const tps = d.outputTokens && d.totalMs && d.ttftMs != null && d.totalMs > d.ttftMs ? Math.round(d.outputTokens / ((d.totalMs - d.ttftMs) / 1000)) : null;
-  return [`first token <b>${ms(d.ttftMs)}</b>`, `total <b>${ms(d.totalMs)}</b>`, d.inputTokens != null ? `<b>${d.inputTokens}</b> in / <b>${d.outputTokens}</b> out` : 'tokens not reported', tps ? `<b>${tps}</b> tok/s` : null, `<b>${d.costUSD == null ? 'cost —' : '$' + d.costUSD.toFixed(5)}</b>`]
+  return [`first token <b>${ms(d.ttftMs)}</b>`, `total <b>${ms(d.totalMs)}</b>`, d.inputTokens != null ? `<b>${d.inputTokens}</b> in / <b>${d.outputTokens}</b> out` : 'tokens not reported', tps ? `<b>${tps}</b> tok/s` : null, d.toolCalls ? `🔧 <b>${d.toolCalls}</b> tool call${d.toolCalls === 1 ? '' : 's'}${d.toolErrors ? ` (${d.toolErrors} failed)` : ''}` : null, `<b>${d.costUSD == null ? 'cost —' : '$' + d.costUSD.toFixed(5)}</b>`]
     .filter(Boolean).map((c) => `<span class="chip">${c}</span>`).join('');
 }
 
@@ -237,7 +253,7 @@ async function run() {
   let spend = 0;
   let unknownCost = false;
   try {
-    const res = await fetch('/api/round', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: $('prompt').value, contestants, judge: $('judge').value || null, reference: $('reference').value.trim() || undefined, check: $('checkType').value && $('checkValue').value.trim() ? { type: $('checkType').value, value: $('checkValue').value.trim() } : undefined }) });
+    const res = await fetch('/api/round', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: $('prompt').value, contestants, judge: $('judge').value || null, reference: $('reference').value.trim() || undefined, check: $('checkType').value && $('checkValue').value.trim() ? { type: $('checkType').value, value: $('checkValue').value.trim() } : undefined, tools: $('useTools').checked }) });
     if (!res.ok) throw new Error((await res.json()).error);
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -252,7 +268,16 @@ async function run() {
         if (!line.startsWith('data: ')) continue;
         const e = JSON.parse(line.slice(6));
         if (e.type === 'start') $(`s${e.slot}`).innerHTML = '<span class="chip">thinking…</span>';
-        if (e.type === 'delta') $(`o${e.slot}`).textContent += e.text;
+        if (e.type === 'delta') {
+          const out = $(`o${e.slot}`);
+          // The paragraph break between tool steps isn't needed after a tool-call box.
+          if (!(e.text.trim() === '' && out.lastChild?.classList?.contains('toolcall'))) out.append(e.text);
+        }
+        if (e.type === 'tool_call') $(`o${e.slot}`).insertAdjacentHTML('beforeend', `<div class="toolcall" id="t${e.slot}-${esc(e.id)}"><b>🔧 ${esc(e.name)}</b> <code>${esc(JSON.stringify(e.args))}</code> <span class="tag">running…</span></div>`);
+        if (e.type === 'tool_result') {
+          const el = document.getElementById(`t${e.slot}-${e.id}`);
+          if (el) { el.classList.add(e.ok ? 'ok' : 'bad'); el.querySelector('.tag').textContent = `${e.ok ? '✓' : '✗'} ${e.ms} ms`; el.insertAdjacentHTML('beforeend', `<div class="toolout">${esc(e.preview)}</div>`); }
+        }
         if (e.type === 'done') { $(`o${e.slot}`).classList.remove('wait'); $(`s${e.slot}`).innerHTML = chips(e); if (e.costUSD == null) unknownCost = true; else spend += e.costUSD; }
         if (e.type === 'check') $(`s${e.slot}`).insertAdjacentHTML('beforeend', `<span class="check ${e.pass ? 'pass' : 'fail'}" title="${esc(e.detail)}">${e.pass ? '✓ check passed' : '✗ check failed'}</span>`);
         if (e.type === 'error') {
