@@ -83,6 +83,17 @@
       "baseURL": "http://localhost:1234/v1",
       "discover": true,
       "defaultPrice": { "input": 0, "output": 0 }
+    },
+    {
+      "id": "cheaper-inference",
+      "label": "Cheaper Inference",
+      "enabled": false,
+      "type": "openai",
+      "baseURL": "https://api.cheaperinference.com/v1",
+      "apiKeyEnv": "CHEAPER_INFERENCE_API_KEY",
+      "models": [
+        { "model": "gpt-4.1-mini", "label": "GPT-4.1 mini", "input": 0.2828, "output": 1.1312 }
+      ]
     }
   ],
   "mcpServers": [

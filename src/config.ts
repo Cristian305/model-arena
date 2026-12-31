@@ -26,6 +26,7 @@ const ModelSchema = z.object({
 
 const ProviderSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/, 'provider ids are lowercase letters, digits and dashes'),
+  enabled: z.boolean().optional(),
   label: z.string().optional(),
   /** "anthropic" uses the Anthropic SDK; "openai" is any OpenAI-compatible Chat Completions API. */
   type: z.enum(['anthropic', 'openai']).default('openai'),

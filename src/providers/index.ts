@@ -1,7 +1,7 @@
 import { apiKey, pinnedModel, type ArenaModel, type Config, type ProviderConfig } from '../config.ts';
 import { anthropicProvider } from './anthropic.ts';
 import { openaiProvider } from './openai.ts';
-import type { Provider } from './types.ts';
+import { ProviderError, type Provider } from './types.ts';
 
 export interface ProviderStatus {
   id: string;
@@ -30,7 +30,7 @@ export class Registry {
   private mock: Provider | null;
 
   constructor(config: Config, mock: Provider | null = null) {
-    this.config = config;
+    this.config = { ...config, providers: config.providers.filter((p) => p.enabled !== false) };
     this.mock = mock;
   }
 
@@ -40,21 +40,30 @@ export class Registry {
 
   /** Cloud providers need their key; Anthropic may also use an `ant auth login` profile; local servers need none. */
   private hasCredentials(p: ProviderConfig) {
+    if (p.id === 'cheaper-inference') return Boolean(this.mock || apiKey(p)?.trim());
     return Boolean(this.mock) || !p.apiKeyEnv || Boolean(apiKey(p)) || p.type === 'anthropic';
   }
 
   client(providerId: string): Provider {
-    if (this.mock) return this.mock;
     const cached = this.clients.get(providerId);
     if (cached) return cached;
     const p = this.config.providers.find((x) => x.id === providerId);
     if (!p) throw new Error(`Unknown provider: ${providerId}`);
+    if (this.mock) return this.mock;
     const common = { label: this.label(p), apiKey: apiKey(p), apiKeyEnv: p.apiKeyEnv };
+    const cheaperInference = p.id === 'cheaper-inference';
+    if (cheaperInference) {
+      common.apiKey = common.apiKey?.trim();
+      if (p.type !== 'openai' || p.baseURL !== 'https://api.cheaperinference.com/v1' ||
+          p.apiKeyEnv !== 'CHEAPER_INFERENCE_API_KEY' || !common.apiKey) {
+        throw new ProviderError('Cheaper Inference: check the preset URL and CHEAPER_INFERENCE_API_KEY.');
+      }
+    }
     let client: Provider;
     if (p.type === 'anthropic') client = anthropicProvider({ ...common, baseURL: p.baseURL });
     else {
       if (!p.baseURL) throw new Error(`Provider "${p.id}" needs a baseURL`);
-      client = openaiProvider({ ...common, baseURL: p.baseURL });
+      client = openaiProvider({ ...common, baseURL: p.baseURL, cheaperInference });
     }
     this.clients.set(providerId, client);
     return client;
