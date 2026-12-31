@@ -107,17 +107,23 @@ export class ToolCallAssembler {
   }
 }
 
-export function openaiProvider(opts: { label: string; baseURL: string; apiKey?: string; apiKeyEnv?: string }): Provider {
+export function openaiProvider(opts: { label: string; baseURL: string; apiKey?: string; apiKeyEnv?: string; cheaperInference?: boolean }): Provider {
   const base = opts.baseURL.replace(/\/+$/, '');
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (opts.apiKey) headers.authorization = `Bearer ${opts.apiKey}`;
+  if (opts.cheaperInference) {
+    // Keep both contestants and judges on the requested model during comparisons.
+    headers['x-ci-model-lock'] = '1';
+    headers['x-ci-techniques'] = 'off';
+  }
 
   async function call(pathname: string, init: RequestInit): Promise<Response> {
     let res: Response;
     try {
-      res = await fetch(base + pathname, { ...init, headers });
+      res = await fetch(base + pathname, { ...init, headers, ...(opts.cheaperInference ? { redirect: 'error' } : {}) });
     } catch (err) {
       if ((err as Error).name === 'AbortError' || (err as Error).name === 'TimeoutError') throw err;
+      if (opts.cheaperInference) throw new ProviderError(`${opts.label}: could not reach the API.`);
       throw new ProviderError(`${opts.label}: could not reach ${base} (${(err as Error).message}). Is it running?`);
     }
     if (res.ok) return res;
@@ -134,7 +140,7 @@ export function openaiProvider(opts: { label: string; baseURL: string; apiKey?: 
       res.status === 404 ? 'model or endpoint not found' :
       res.status === 429 ? 'rate limited or out of credit' :
       `HTTP ${res.status}`;
-    throw new ProviderError(`${opts.label}: ${why}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
+    throw new ProviderError(`${opts.label}: ${why}${detail && !opts.cheaperInference ? `: ${detail.slice(0, 300)}` : ''}`);
   }
 
   return {
@@ -164,7 +170,7 @@ export function openaiProvider(opts: { label: string; baseURL: string; apiKey?: 
         } catch {
           continue;
         }
-        if (chunk.error) throw new ProviderError(`${opts.label}: ${chunk.error.message ?? 'stream error'}`);
+        if (chunk.error) throw new ProviderError(`${opts.label}: ${opts.cheaperInference ? 'stream error' : chunk.error.message ?? 'stream error'}`);
         const choice = chunk.choices?.[0];
         if (choice?.delta?.content) {
           text += choice.delta.content;
@@ -200,12 +206,13 @@ export function openaiProvider(opts: { label: string; baseURL: string; apiKey?: 
           ],
         }),
       });
-      const body = (await res.json()) as { choices?: { message?: { content?: string } }[]; usage?: ChatChunk['usage'] };
-      const text = body.choices?.[0]?.message?.content ?? '';
+      let body: { choices?: { message?: { content?: string } }[]; usage?: ChatChunk['usage'] };
       let parsed;
       try {
-        parsed = req.schema.safeParse(extractJSON(text));
+        body = await res.json();
+        parsed = req.schema.safeParse(extractJSON(body.choices?.[0]?.message?.content ?? ''));
       } catch (err) {
+        if (opts.cheaperInference) throw new ProviderError(`${opts.label}: the judge's reply was not valid JSON.`);
         throw new ProviderError(`${opts.label}: the judge's reply was not valid JSON (${(err as Error).message}).`);
       }
       if (!parsed.success) throw new ProviderError(`${opts.label}: the judge's verdict did not match the expected shape.`);

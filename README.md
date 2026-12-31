@@ -53,6 +53,19 @@ Everything lives in [`arena.config.json`](arena.config.json). A provider looks l
 - **Efforts** are sent as `output_config.effort` to Anthropic and as `reasoning_effort` to OpenAI-compatible APIs. Only list them for models that accept them.
 - **`judge`** at the top of the file is the default judge, as `"provider/model"`. You can change it in the UI per round.
 - Point `ARENA_CONFIG` at another file to keep a personal config outside the repo.
+- Set `"enabled": false` to leave a provider out of the arena even when its key is in your environment. Providers are enabled by default.
+
+### Comparing GPT-4.1 mini through Cheaper Inference
+
+Set `"enabled": true` on the `cheaper-inference` entry, put `CHEAPER_INFERENCE_API_KEY` in `.env` and restart the arena. This is a paid API. The pinned model needs no discovery request. For a checks-only run with the sample suite:
+
+```bash
+npm run eval -- evals/sample.json --models cheaper-inference/gpt-4.1-mini --judge none
+```
+
+Check the contestants and judge before running a round. The UI can preselect an enabled provider. Contestants receive the prompt and any tool results. The judge receives the prompt, answers and any reference answer.
+
+The preset requests [model lock and disables optional techniques](https://www.cheaperinference.com/api-reference) for both roles so the model under test stays fixed. Cost estimates use the [listed input and output rates](https://api.cheaperinference.com/public/models/gpt-4.1-mini). Cache discounts and rate changes can affect the actual charge.
 
 ## Scoring quality and correctness
 
